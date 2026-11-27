@@ -218,14 +218,14 @@ Media-only messages (no text or caption) are skipped.
     llm.add_argument(
         "--llm-retries", type=int, metavar="N",
         default=env("TELEGRAM_GET_LLM_RETRIES"),
-        help="Rate-limit retries of the last candidate; default: unlimited, 0 disables "
-             "(env: TELEGRAM_GET_LLM_RETRIES)",
+        help="Rate-limit retries of the last candidate; default: "
+             f"{DEFAULT_LLM_RETRIES}, 0 disables (env: TELEGRAM_GET_LLM_RETRIES)",
     )
     llm.add_argument(
         "--llm-retry-delay", type=float, metavar="SEC",
         default=env("TELEGRAM_GET_LLM_RETRY_DELAY"),
-        help="Initial rate-limit backoff in seconds, doubled each retry (default: 5; "
-             "env: TELEGRAM_GET_LLM_RETRY_DELAY)",
+        help="Initial rate-limit backoff in seconds, doubled each retry up to "
+             f"{MAX_RETRY_DELAY:g} (default: 5; env: TELEGRAM_GET_LLM_RETRY_DELAY)",
     )
     llm.add_argument(
         "--llm-timeout", type=float, metavar="SEC",
@@ -388,6 +388,10 @@ def chat_completions_url(endpoint: str) -> str:
     return base if base.endswith("/chat/completions") else f"{base}/chat/completions"
 
 
+DEFAULT_LLM_RETRIES = 6
+MAX_RETRY_DELAY = 60.0
+
+
 class LLMError(Exception):
     def __init__(
         self,
@@ -460,7 +464,7 @@ def query_llm(
         detail = exc.read().decode("utf-8", errors="replace")
         raise LLMError(
             f"LLM request failed: HTTP {exc.code}: {detail}",
-            rate_limited=exc.code in (402, 429),
+            rate_limited=exc.code == 429,
         ) from exc
     except urllib.error.URLError as exc:
         raise LLMError(
@@ -501,6 +505,7 @@ def query_fallback(
     index = 0
     retry = 0
     wait = retry_delay
+    limit = DEFAULT_LLM_RETRIES if retries is None else retries
     while True:
         candidate = candidates[index]
         print(f"Trying {candidate.model} at {candidate.endpoint}...", file=sys.stderr)
@@ -519,12 +524,12 @@ def query_fallback(
                 continue
             if not exc.retryable:
                 raise
-            if retries is not None and retry >= retries:
+            if retry >= limit:
                 raise
             print(f"Retrying in {wait:g}s...", file=sys.stderr)
             time.sleep(wait)
             retry += 1
-            wait *= 2
+            wait = min(wait * 2, MAX_RETRY_DELAY)
 
 
 def query_parallel_once(
@@ -577,6 +582,7 @@ def query_parallel(
 ) -> str:
     retry = 0
     wait = retry_delay
+    limit = DEFAULT_LLM_RETRIES if retries is None else retries
     while True:
         print(f"Querying {len(candidates)} candidate(s) in parallel...", file=sys.stderr)
         try:
@@ -584,12 +590,12 @@ def query_parallel(
         except LLMError as exc:
             if not exc.retryable:
                 raise
-            if retries is not None and retry >= retries:
+            if retry >= limit:
                 raise
             print(f"Retrying in {wait:g}s...", file=sys.stderr)
             time.sleep(wait)
             retry += 1
-            wait *= 2
+            wait = min(wait * 2, MAX_RETRY_DELAY)
 
 
 async def async_main(

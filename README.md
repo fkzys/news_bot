@@ -23,7 +23,7 @@ makepkg -si
 ```
 
 The package creates the system users `news_bot` and `telegram_get`, installs the scripts under `/opt/news_bot` and `/opt/telegram_get`, and ships two units plus two timers.\
-Configure them in `/etc/news_bot.conf` and `/etc/telegram_get.conf` (see [usage](docs/usage.md#configuration)).
+Configure them in `/etc/news_bot.conf` and `/etc/telegram_get.conf` (see [usage](docs/usage.md#configuration)); the shared publish token is generated at install.
 
 ```bash
 systemctl enable --now news_bot.service

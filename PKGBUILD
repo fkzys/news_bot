@@ -8,6 +8,7 @@ arch=('any')
 url="https://github.com/fkzys/news_bot"
 license=('AGPL-3.0-or-later')
 depends=('python')
+install=news_bot.install
 backup=(
     'etc/news_bot.conf'
     'etc/telegram_get.conf'

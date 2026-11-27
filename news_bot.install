@@ -1,0 +1,56 @@
+# shellcheck shell=bash
+# Install scriptlet for the news_bot package.
+#
+# The bot's /publish endpoint authenticates with a shared token. Generate one on
+# first install and keep it identical in both environment files, so the bot and
+# telegram_get agree without the user copying anything. An existing token is
+# preserved, so an upgrade never rotates the secret.
+
+BOT_CONF=${NEWS_BOT_BOT_CONF:-/etc/news_bot.conf}
+GET_CONF=${NEWS_BOT_GET_CONF:-/etc/telegram_get.conf}
+
+_generate_token() {
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+}
+
+_read_var() {
+    # $1 = key, $2 = file
+    [ -r "$2" ] || return 0
+    sed -n "s/^$1=//p" "$2" | head -n 1
+}
+
+_write_var() {
+    # $1 = key, $2 = file, $3 = value; no-op if the file is absent.
+    local tmp
+    [ -e "$2" ] || return 0
+    tmp=$2.tmp
+    awk -v k="$1" -v v="$3" '
+        BEGIN { done = 0 }
+        index($0, k "=") == 1 { print k "=" v; done = 1; next }
+        { print }
+        END { if (!done) print k "=" v }
+    ' "$2" > "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$2"
+}
+
+provision_publish_token() {
+    local bot get token
+    bot=$(_read_var TELEGRAM_BOT_PUBLISH_TOKEN "$BOT_CONF")
+    get=$(_read_var TELEGRAM_GET_BOT_PUBLISH_TOKEN "$GET_CONF")
+    if [ -n "$bot" ] && [ "$bot" = "$get" ]; then
+        return 0
+    fi
+    token=${bot:-${get:-$(_generate_token)}}
+    _write_var TELEGRAM_BOT_PUBLISH_TOKEN "$BOT_CONF" "$token"
+    _write_var TELEGRAM_GET_BOT_PUBLISH_TOKEN "$GET_CONF" "$token"
+    printf 'news_bot: publish token provisioned in %s and %s\n' "$BOT_CONF" "$GET_CONF"
+}
+
+post_install() {
+    provision_publish_token
+}
+
+post_upgrade() {
+    provision_publish_token
+}

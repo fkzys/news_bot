@@ -5,7 +5,7 @@ The bot long-polls the Bot API and exposes a localhost-only HTTP endpoint:
 
     POST http://127.0.0.1:8787/publish
     {"text": "..."}
-    X-Publish-Token: <optional shared secret>
+    X-Publish-Token: <shared secret; generated at install>
 
 Authorization is a plain-text file with ``chat_id:token`` lines; a
 ``token:secret`` line is a shared token valid for any chat.  On /start the bot
@@ -43,6 +43,15 @@ TELEGRAM_LIMIT = 4096
 MAX_PUBLISH_BYTES = 1 << 20
 DEFAULT_TOKENS_FILE = "~/.config/telegram_bot/tokens.txt"
 DEFAULT_STATE_FILE = "~/.local/state/telegram_bot/authorized.json"
+MAX_SEND_ATTEMPTS = 3
+MAX_SEND_DELAY = 30.0
+GONE_MARKERS = (
+    "chat not found",
+    "bot was blocked",
+    "bot was kicked",
+    "user is deactivated",
+    "peer_id_invalid",
+)
 
 
 def env(name: str, default: Optional[str] = None) -> Optional[str]:
@@ -53,6 +62,20 @@ def env(name: str, default: Optional[str] = None) -> Optional[str]:
 
 def log(message: str) -> None:
     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}", file=sys.stderr, flush=True)
+
+
+def is_loopback(host: str) -> bool:
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+def listen_security_error(host: str, publish_token: Optional[str]) -> Optional[str]:
+    """Reject a non-loopback bind that has no publish token."""
+    if not is_loopback(host) and not publish_token:
+        return (
+            f"--publish-token is required to listen on {host} "
+            "(or keep --listen-host on loopback)"
+        )
+    return None
 
 
 class Tokens(NamedTuple):
@@ -133,6 +156,10 @@ class TelegramError(Exception):
         self.retry_after = retry_after
 
 
+class TelegramNetworkError(Exception):
+    """A transport-level failure: no HTTP response, a timeout or a bad body."""
+
+
 class TelegramAPI:
     def __init__(self, token: str, base_url: str, timeout: float) -> None:
         self.token = token
@@ -147,7 +174,12 @@ class TelegramAPI:
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = json.load(response)
+                try:
+                    body = json.load(response)
+                except ValueError as exc:
+                    raise TelegramNetworkError(
+                        f"{method}: invalid JSON response"
+                    ) from exc
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             try:
@@ -158,6 +190,9 @@ class TelegramAPI:
             raise TelegramError(
                 exc.code, payload.get("description", detail or exc.reason), retry_after
             )
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise TelegramNetworkError(f"{method}: {reason}") from exc
         if not body.get("ok"):
             retry_after = body.get("parameters", {}).get("retry_after")
             raise TelegramError(
@@ -180,11 +215,18 @@ class Bot:
         self.tokens_path = tokens_path
         self.poll_timeout = poll_timeout
         self.state_path = state_path
+        self._lock = threading.RLock()
         self.authorized: Dict[int, str] = {}
         self.pending: Set[int] = set()
         self._load_state()
         self.outbox: "queue.Queue[Optional[str]]" = queue.Queue()
-        threading.Thread(target=self._send_loop, daemon=True).start()
+        self.sender_thread = threading.Thread(
+            target=self._send_loop, name="broadcast", daemon=True
+        )
+        self.sender_thread.start()
+
+    def sender_alive(self) -> bool:
+        return self.sender_thread.is_alive()
 
     def close(self) -> None:
         self.outbox.put(None)
@@ -196,6 +238,8 @@ class Bot:
                 return
             try:
                 self.broadcast(text)
+            except Exception as exc:  # never let the worker thread die
+                log(f"broadcast failed, dropping {len(text)} chars: {exc!r}")
             finally:
                 self.outbox.task_done()
 
@@ -207,7 +251,7 @@ class Bot:
                 text=text,
                 disable_web_page_preview=True,
             )
-        except TelegramError as exc:
+        except (TelegramError, TelegramNetworkError) as exc:
             log(f"sendMessage to {chat_id} failed: {exc}")
 
     def _current_tokens(self) -> Tokens:
@@ -268,10 +312,11 @@ class Bot:
             return
         try:
             self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            payload = {
-                str(chat_id): self._hash(token)
-                for chat_id, token in self.authorized.items()
-            }
+            with self._lock:
+                payload = {
+                    str(chat_id): self._hash(token)
+                    for chat_id, token in self.authorized.items()
+                }
             temp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
             temp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
             os.chmod(temp, 0o600)
@@ -288,15 +333,18 @@ class Bot:
             return
         if text.startswith("/start"):
             log(f"/start from chat {chat_id}")
-            self.pending.add(chat_id)
-            if self.authorized.pop(chat_id, None) is not None:
+            with self._lock:
+                self.pending.add(chat_id)
+                was_authorized = self.authorized.pop(chat_id, None) is not None
+            if was_authorized:
                 self._save_state()
             self.send(chat_id, "Токен?")
             return
         if chat_id in self.pending:
             if self.check_token(chat_id, text):
-                self.authorized[chat_id] = text
-                self.pending.discard(chat_id)
+                with self._lock:
+                    self.authorized[chat_id] = text
+                    self.pending.discard(chat_id)
                 self._save_state()
                 self.send(chat_id, "Токен принят. Подписка активна.")
             else:
@@ -305,7 +353,8 @@ class Bot:
             return
         if chat_id in self.authorized:
             if text.startswith("/stop"):
-                self.authorized.pop(chat_id, None)
+                with self._lock:
+                    self.authorized.pop(chat_id, None)
                 self._save_state()
                 self.send(chat_id, "Подписка отключена.")
             return
@@ -323,8 +372,8 @@ class Bot:
                 log(f"getUpdates failed: {exc}")
                 stop.wait(exc.retry_after or 5)
                 continue
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                log(f"getUpdates network error: {getattr(exc, 'reason', exc)}")
+            except TelegramNetworkError as exc:
+                log(f"getUpdates network error: {exc}")
                 stop.wait(5)
                 continue
             for update in updates or []:
@@ -334,55 +383,78 @@ class Bot:
                 except Exception as exc:  # keep the bot alive
                     log(f"update handling failed: {exc}")
 
+    def _chat_gone(self, description: str) -> bool:
+        return any(marker in description.lower() for marker in GONE_MARKERS)
+
+    def _send_with_retry(self, chat_id: int, part: str) -> str:
+        attempt = 0
+        wait = 1.0
+        while True:
+            try:
+                self.api.call(
+                    "sendMessage",
+                    chat_id=chat_id,
+                    text=part,
+                    disable_web_page_preview=True,
+                )
+                return "ok"
+            except TelegramError as exc:
+                if exc.code == 403 or (
+                    exc.code == 400 and self._chat_gone(exc.description)
+                ):
+                    log(f"sendMessage to {chat_id} failed: {exc}")
+                    return "revoked"
+                if exc.code == 429 and attempt + 1 < MAX_SEND_ATTEMPTS:
+                    delay = exc.retry_after or wait
+                    log(f"rate limited on {chat_id}, waiting {delay:g}s")
+                    time.sleep(delay)
+                    attempt += 1
+                    wait = min(wait * 2, MAX_SEND_DELAY)
+                    continue
+                log(f"sendMessage to {chat_id} failed: {exc}")
+                return "failed"
+            except TelegramNetworkError as exc:
+                if attempt + 1 < MAX_SEND_ATTEMPTS:
+                    log(f"network error sending to {chat_id}: {exc}; retry in {wait:g}s")
+                    time.sleep(wait)
+                    attempt += 1
+                    wait = min(wait * 2, MAX_SEND_DELAY)
+                    continue
+                log(f"sendMessage to {chat_id} failed: {exc}")
+                return "failed"
+
+    def _deliver(self, chat_id: int, text: str) -> str:
+        for part in split_message(text):
+            outcome = self._send_with_retry(chat_id, part)
+            if outcome != "ok":
+                return outcome
+        return "ok"
+
     def broadcast(self, text: str) -> Tuple[int, int]:
         current = self._current_tokens()
+        with self._lock:
+            recipients = list(self.authorized.items())
         delivered = 0
         failed = 0
-        changed = False
-        for chat_id, token in list(self.authorized.items()):
+        revoked: List[int] = []
+        for chat_id, token in recipients:
             if current.by_id.get(chat_id) != token and token not in current.global_tokens:
-                self.authorized.pop(chat_id, None)
-                changed = True
+                revoked.append(chat_id)
                 log(f"revoked {chat_id}: token removed or changed")
                 continue
-            for part in split_message(text):
-                for _ in range(3):
-                    try:
-                        self.api.call(
-                            "sendMessage",
-                            chat_id=chat_id,
-                            text=part,
-                            disable_web_page_preview=True,
-                        )
-                        delivered += 1
-                        break
-                    except TelegramError as exc:
-                        if exc.code == 429:
-                            wait = exc.retry_after or 1
-                            log(f"rate limited on {chat_id}, waiting {wait:g}s")
-                            time.sleep(wait)
-                            continue
-                        if exc.code == 403 or (
-                            exc.code == 400
-                            and any(
-                                marker in exc.description.lower()
-                                for marker in (
-                                    "chat not found",
-                                    "bot was blocked",
-                                    "bot was kicked",
-                                    "user is deactivated",
-                                    "peer_id_invalid",
-                                )
-                            )
-                        ):
-                            self.authorized.pop(chat_id, None)
-                            changed = True
-                        log(f"sendMessage to {chat_id} failed: {exc}")
-                        failed += 1
-                        break
-        if changed:
+            outcome = self._deliver(chat_id, text)
+            if outcome == "ok":
+                delivered += 1
+            else:
+                failed += 1
+                if outcome == "revoked":
+                    revoked.append(chat_id)
+        if revoked:
+            with self._lock:
+                for chat_id in revoked:
+                    self.authorized.pop(chat_id, None)
             self._save_state()
-        if not delivered and not failed:
+        if not delivered and not failed and not revoked:
             log("publish: no authorized subscribers")
         return delivered, failed
 
@@ -400,7 +472,13 @@ class PublishHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/health":
-            self._reply(200, {"ok": True})
+            bot = getattr(self.server, "bot", None)
+            check = getattr(bot, "sender_alive", None)
+            alive = True if check is None else check()
+            self._reply(
+                200 if alive else 503,
+                {"ok": alive, "worker": "alive" if alive else "dead"},
+            )
         else:
             self._reply(404, {"error": "not found"})
 
@@ -515,6 +593,12 @@ def main() -> None:
     mode = tokens_path.stat().st_mode & 0o777
     if mode & 0o077:
         log(f"warning: {tokens_path} is accessible by group/others (mode {mode:o})")
+
+    error = listen_security_error(args.listen_host, args.publish_token)
+    if error:
+        parser.error(error)
+    if not args.publish_token:
+        log("warning: /publish has no token; any local process can broadcast")
 
     api = TelegramAPI(args.token, args.api_base, args.poll_timeout + 10)
     try:

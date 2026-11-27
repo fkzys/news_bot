@@ -12,7 +12,9 @@ import importlib.util
 import json
 import os
 import queue
+import sys
 import threading
+import time
 import types
 import urllib.error
 import urllib.request
@@ -428,7 +430,27 @@ def test_health(publish_server):
     _, url = publish_server
     with urllib.request.urlopen(url + "/health", timeout=5) as response:
         assert response.status == 200
-        assert json.load(response) == {"ok": True}
+        assert json.load(response) == {"ok": True, "worker": "alive"}
+
+
+def test_health_reports_dead_worker():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), botmod.PublishHandler)
+    server.daemon_threads = True
+    server.bot = types.SimpleNamespace(
+        outbox=queue.Queue(), sender_alive=lambda: False
+    )
+    server.publish_token = "pub"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with pytest.raises(urllib.error.HTTPError) as info:
+            urllib.request.urlopen(url + "/health", timeout=5)
+        assert info.value.code == 503
+        assert json.load(info.value) == {"ok": False, "worker": "dead"}
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_parser_defaults():
@@ -460,3 +482,127 @@ def test_parser_reads_env(monkeypatch):
     assert args.publish_token == "PUB"
     assert args.api_base == "http://localhost"
     assert args.poll_timeout == 5.0
+
+
+def test_is_loopback():
+    for host in ("127.0.0.1", "127.8.8.8", "localhost", "::1"):
+        assert botmod.is_loopback(host)
+    for host in ("0.0.0.0", "::", "10.0.0.5", "example.com"):
+        assert not botmod.is_loopback(host)
+
+
+def test_listen_security_allows_loopback_without_token():
+    assert botmod.listen_security_error("127.0.0.1", None) is None
+
+
+def test_listen_security_requires_token_on_external_hosts():
+    for host in ("0.0.0.0", "::", "10.0.0.5"):
+        assert botmod.listen_security_error(host, None) is not None
+        assert botmod.listen_security_error(host, "tok") is None
+
+
+def test_main_rejects_non_loopback_without_token(tmp_path, monkeypatch, capsys):
+    tokens = tmp_path / "tokens.txt"
+    tokens.write_text("1:x\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "telegram_bot.py",
+            "--token", "T",
+            "--tokens-file", str(tokens),
+            "--listen-host", "0.0.0.0",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        botmod.main()
+    assert "publish-token" in capsys.readouterr().err
+
+
+def test_send_survives_network_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod.time, "sleep", lambda _seconds: None)
+    api = FakeAPI()
+    bot = make_bot(tmp_path, api)
+    api.failures.append(("sendMessage", 1, botmod.TelegramNetworkError("reset")))
+    bot.send(1, "hi")
+    assert len(api.sent()) == 1
+
+
+def test_broadcast_retries_network_error_then_succeeds(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod.time, "sleep", lambda _seconds: None)
+    api = FakeAPI()
+    bot = make_bot(tmp_path, api)
+    bot.authorized = {1: "secret"}
+    api.failures.append(("sendMessage", 1, botmod.TelegramNetworkError("reset")))
+    delivered, failed = bot.broadcast("hello")
+    assert (delivered, failed) == (1, 0)
+    assert len(api.sent()) == 2
+
+
+def test_broadcast_gives_up_after_repeated_network_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod.time, "sleep", lambda _seconds: None)
+    api = FakeAPI()
+    bot = make_bot(tmp_path, api)
+    bot.authorized = {1: "secret"}
+    for _ in range(botmod.MAX_SEND_ATTEMPTS + 2):
+        api.failures.append(("sendMessage", 1, botmod.TelegramNetworkError("reset")))
+    delivered, failed = bot.broadcast("hello")
+    assert (delivered, failed) == (0, 1)
+    assert bot.authorized == {1: "secret"}
+    assert len(api.sent()) == botmod.MAX_SEND_ATTEMPTS
+
+
+def test_send_loop_survives_broadcast_error(tmp_path, monkeypatch):
+    api = FakeAPI()
+    bot = make_bot(tmp_path, api)
+    seen = []
+    calls = {"n": 0}
+
+    def flaky(text):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        seen.append(text)
+
+    monkeypatch.setattr(bot, "broadcast", flaky)
+    bot.outbox.put("one")
+    bot.outbox.put("two")
+    deadline = time.time() + 5
+    while time.time() < deadline and not seen:
+        time.sleep(0.01)
+    assert seen == ["two"]
+    assert bot.sender_alive()
+
+
+def test_concurrent_mutation_and_save_is_locked(tmp_path):
+    state = tmp_path / "state.json"
+    bot = make_bot(tmp_path, FakeAPI(), tokens="1:secret\n", state=state)
+    stop = threading.Event()
+    errors = []
+
+    def save_loop():
+        try:
+            while not stop.is_set():
+                bot._save_state()
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    def update_loop():
+        try:
+            while not stop.is_set():
+                bot.handle_update(update(1, "/start"))
+                bot.handle_update(update(1, "secret"))
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=save_loop, daemon=True),
+        threading.Thread(target=update_loop, daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.3)
+    stop.set()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert errors == []

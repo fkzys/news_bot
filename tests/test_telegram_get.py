@@ -9,6 +9,7 @@
 """
 
 import argparse
+import asyncio
 import importlib.util
 import json
 import os
@@ -318,6 +319,63 @@ def test_chat_reference_passes_usernames_and_links():
     assert tg.chat_reference("https://t.me/channel") == "https://t.me/channel"
 
 
+def test_fetch_channel_history_stops_at_end_and_skips_empty_text():
+    start = datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    class FakeMessage:
+        def __init__(self, date, text):
+            self.date = date
+            self.text = text
+
+    kept = FakeMessage(datetime(2024, 1, 1, 6, 0, tzinfo=timezone.utc), "keep")
+    empty = FakeMessage(datetime(2024, 1, 1, 7, 0, tzinfo=timezone.utc), "")
+    after = FakeMessage(datetime(2024, 1, 1, 13, 0, tzinfo=timezone.utc), "late")
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        async def iter_messages(self, chat_ref, reverse=False, offset_date=None):
+            self.calls.append((chat_ref, reverse, offset_date))
+            for message in (kept, empty, after):
+                yield message
+
+    client = FakeClient()
+    result = asyncio.run(
+        tg.fetch_channel_history(client, "-1001234567890", start, end)
+    )
+
+    assert result == [kept]
+    assert client.calls == [(tg.PeerChannel(1234567890), True, start)]
+
+
+def test_fetch_channel_history_passes_username_through():
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+
+    class FakeMessage:
+        def __init__(self, date, text):
+            self.date = date
+            self.text = text
+
+    kept = FakeMessage(datetime(2024, 1, 1, 6, 0, tzinfo=timezone.utc), "hi")
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        async def iter_messages(self, chat_ref, reverse=False, offset_date=None):
+            self.calls.append((chat_ref, reverse, offset_date))
+            yield kept
+
+    client = FakeClient()
+    result = asyncio.run(tg.fetch_channel_history(client, "@channel", start, end))
+
+    assert result == [kept]
+    assert client.calls == [("@channel", True, start)]
+
+
 def test_query_llm_posts_openai_payload(llm):
     llm.route("ok", lambda attempt, request: _answer("ANSWER"))
 
@@ -345,16 +403,26 @@ def test_query_llm_returns_empty_string_for_null_content(llm):
     assert tg.query_llm(_endpoint(llm, "empty"), "K", "M", "P", "C", 5) == ""
 
 
-@pytest.mark.parametrize("code", [402, 429])
-def test_query_llm_marks_rate_limits_retryable(llm, code):
-    llm.route("limited", lambda attempt, request: (code, b"limit"))
+def test_query_llm_marks_429_rate_limit_retryable(llm):
+    llm.route("limited", lambda attempt, request: (429, b"limit"))
 
     with pytest.raises(tg.LLMError) as exc_info:
         tg.query_llm(_endpoint(llm, "limited"), "K", "M", "P", "C", 5)
 
     assert exc_info.value.rate_limited is True
     assert exc_info.value.retryable is True
-    assert f"HTTP {code}" in str(exc_info.value)
+    assert "HTTP 429" in str(exc_info.value)
+
+
+def test_query_llm_payment_required_is_not_retryable(llm):
+    llm.route("paid", lambda attempt, request: (402, b"payment required"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_llm(_endpoint(llm, "paid"), "K", "M", "P", "C", 5)
+
+    assert exc_info.value.rate_limited is False
+    assert exc_info.value.retryable is False
+    assert "HTTP 402" in str(exc_info.value)
 
 
 def test_query_llm_server_error_is_not_retryable(llm):
@@ -476,6 +544,32 @@ def test_query_fallback_rate_limit_retries_can_be_disabled(llm):
 
     assert exc_info.value.rate_limited is True
     assert llm.count("limited") == 1
+
+
+def test_query_fallback_default_retries_are_bounded(llm, monkeypatch):
+    monkeypatch.setattr(tg.time, "sleep", lambda _seconds: None)
+    llm.route("limited", lambda attempt, request: (429, b"limit"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_fallback(
+            _candidates((_endpoint(llm, "limited"), "K", "m")), "P", "C", 5, None, 0.01
+        )
+
+    assert exc_info.value.rate_limited is True
+    assert llm.count("limited") == tg.DEFAULT_LLM_RETRIES + 1
+
+
+def test_query_fallback_does_not_retry_402(llm, monkeypatch):
+    monkeypatch.setattr(tg.time, "sleep", lambda _seconds: None)
+    llm.route("paid", lambda attempt, request: (402, b"payment required"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_fallback(
+            _candidates((_endpoint(llm, "paid"), "K", "m")), "P", "C", 5, None, 0.01
+        )
+
+    assert exc_info.value.retryable is False
+    assert llm.count("paid") == 1
 
 
 def test_query_fallback_does_not_retry_server_errors(llm):

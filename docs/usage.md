@@ -33,8 +33,8 @@ Under systemd both binaries are configured through `EnvironmentFile`s (`/etc/tel
 | `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token for the LLM endpoints |
 | `--llm-mode` | `TELEGRAM_GET_LLM_MODE` | `fallback` (default) or `parallel` |
 | `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint` |
-| `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Rate-limit retries (default unlimited, `0` disables) |
-| `--llm-retry-delay` | `TELEGRAM_GET_LLM_RETRY_DELAY` | Initial backoff in seconds, doubled each retry (default `5`) |
+| `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Rate-limit retries of the last candidate (default `6`, `0` disables) |
+| `--llm-retry-delay` | `TELEGRAM_GET_LLM_RETRY_DELAY` | Initial backoff in seconds, doubled each retry up to 60 (default `5`) |
 | `--llm-timeout` | `TELEGRAM_GET_LLM_TIMEOUT` | Per-request timeout in seconds (default `120`) |
 | `--bot-url` | `TELEGRAM_GET_BOT_URL` | Publish endpoint of `telegram_bot.py` |
 | `--bot-publish-token` | `TELEGRAM_GET_BOT_PUBLISH_TOKEN` | `X-Publish-Token` for that endpoint |
@@ -72,9 +72,12 @@ Removing or changing a line revokes the subscription on the next broadcast.
 | `--state-file` | `TELEGRAM_BOT_STATE_FILE` | `~/.local/state/telegram_bot/authorized.json` |
 | `--listen-host` | `TELEGRAM_BOT_LISTEN_HOST` | `127.0.0.1` |
 | `--listen-port` | `TELEGRAM_BOT_LISTEN_PORT` | `8787` |
-| `--publish-token` | `TELEGRAM_BOT_PUBLISH_TOKEN` | — (optional) |
+| `--publish-token` | `TELEGRAM_BOT_PUBLISH_TOKEN` | — (generated at install) |
 | `--api-base` | `TELEGRAM_BOT_API_BASE` | `https://api.telegram.org` |
 | `--poll-timeout` | `TELEGRAM_BOT_POLL_TIMEOUT` | `25` |
+
+`--publish-token` guards `/publish`. The Arch package generates a random value on first install and writes the same one to `/etc/news_bot.conf` and `/etc/telegram_get.conf`, so nothing has to be copied; an upgrade keeps the existing value (see [notes](notes.md#publish-token)).\
+Without a token the endpoint still runs on loopback, but a non-loopback `--listen-host` is rejected. To rotate, set a new value in both files and restart both units.
 
 ## Usage
 
@@ -118,4 +121,6 @@ curl -X POST http://127.0.0.1:8787/publish \
      -d '{"text":"hello"}'
 ```
 
-`GET /health` returns `{"ok": true}`.
+`GET /health` returns `{"ok": true, "worker": "alive"}` while the broadcast worker is\
+running, and `503` with `{"ok": false, "worker": "dead"}` if it has stopped. Only HTTP\
+`429` is treated as a rate limit and retried; a `402` payment error is not.
