@@ -43,7 +43,7 @@ pacman -Rns news_bot
 git clone https://github.com/fkzys/news_bot.git
 cd news_bot
 python3 -m venv .venv
-.venv/bin/pip install telethon
+.venv/bin/pip install telethon==1.46.0
 ```
 
 Run the scripts from the checkout (`bin/telegram_get.py`, `bin/telegram_bot.py` with `.venv/bin/python`) or copy them anywhere and point them at the venv.\
@@ -52,7 +52,7 @@ Run the scripts from the checkout (`bin/telegram_get.py`, `bin/telegram_bot.py` 
 ## Requirements
 
 - Python
-- [`telethon`](https://docs.telethon.dev)
+- [`telethon`](https://docs.telethon.dev) — version pinned in `systemd/system/telegram_get@.service`
 - Telegram API credentials (`api_id`, `api_hash`) from <https://my.telegram.org>
 - A bot token from [@BotFather](https://t.me/BotFather)
 

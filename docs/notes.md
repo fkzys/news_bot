@@ -8,7 +8,7 @@ The Arch package is a local package (`PKGBUILD`): `makepkg` builds from the chec
 - `news_bot.service` — `Type=simple` daemon, `Restart=on-failure`, no timer.
 - `telegram_get@.service` — `Type=oneshot` template; the instance is the window length in hours, passed as `--offset-hours %i`. It is not enabled on its own.
 - `telegram_get-morning.timer` (08:00 → `telegram_get@14.service`) and `telegram_get-evening.timer` (18:00 → `telegram_get@10.service`) drive it; both use `Persistent=false` and `AccuracySec=1s`, and are ordered after `news_bot.service`.
-- `telegram_get` runs from a private venv at `/var/lib/telegram_get/venv`; `ExecStartPre` creates it under `flock` and pip-installs `telethon` on first start, so that run needs network.
+- `telegram_get` runs from a private venv at `/var/lib/telegram_get/venv`; `ExecStartPre` creates it under `flock` and pip-installs the pinned `telethon==1.46.0`, reinstalling only if the venv is missing or has a different version, so the first matching run needs network.
 - `news_bot.install` generates the shared `/publish` token on first install and keeps it identical in both config files; an existing token is preserved, so upgrades never rotate it.
 
 ### Changing the schedule

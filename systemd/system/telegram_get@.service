@@ -10,7 +10,8 @@ Group=telegram_get
 WorkingDirectory=/opt/telegram_get
 EnvironmentFile=/etc/telegram_get.conf
 StateDirectory=telegram_get
-# telethon lives in a private venv under /var/lib (StateDirectory above); flock
-# serialises the setup when several timer instances catch up at once.
-ExecStartPre=/usr/bin/flock /var/lib/telegram_get/.venv.lock /bin/sh -c 'test -x /var/lib/telegram_get/venv/bin/python || /usr/bin/python -m venv /var/lib/telegram_get/venv; /var/lib/telegram_get/venv/bin/python -c "import telethon" 2>/dev/null || /var/lib/telegram_get/venv/bin/pip install --quiet --disable-pip-version-check telethon'
+# telethon lives in a private venv under /var/lib (StateDirectory above); the
+# version is pinned and reinstalled when the venv is missing or has another
+# version; flock serialises the setup when several timer instances catch up.
+ExecStartPre=/usr/bin/flock /var/lib/telegram_get/.venv.lock /bin/sh -c 'test -x /var/lib/telegram_get/venv/bin/python || /usr/bin/python -m venv /var/lib/telegram_get/venv; /var/lib/telegram_get/venv/bin/python -c "import importlib.metadata as m,sys; sys.exit(m.version(sys.argv[1]) != sys.argv[2])" telethon 1.46.0 2>/dev/null || /var/lib/telegram_get/venv/bin/pip install --quiet --disable-pip-version-check telethon==1.46.0'
 ExecStart=/var/lib/telegram_get/venv/bin/python /opt/telegram_get/telegram_get.py $TELEGRAM_GET_ARGS --offset-hours %i
