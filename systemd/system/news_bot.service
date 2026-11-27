@@ -1,0 +1,20 @@
+[Unit]
+Description=News bot (Telegram broadcast daemon)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=news_bot
+Group=news_bot
+WorkingDirectory=/opt/news_bot
+EnvironmentFile=/etc/news_bot.conf
+StateDirectory=news_bot
+# The token file holds chat_id:token lines; create it 0600 if missing.
+ExecStartPre=/bin/sh -c 'test -e /var/lib/news_bot/tokens.txt || (umask 077; : > /var/lib/news_bot/tokens.txt)'
+ExecStart=/usr/bin/python3 /opt/news_bot/telegram_bot.py --tokens-file /var/lib/news_bot/tokens.txt --state-file /var/lib/news_bot/authorized.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

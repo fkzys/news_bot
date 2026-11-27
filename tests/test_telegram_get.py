@@ -1,0 +1,1137 @@
+"""
+ Copyright (C) 2026 fkzys <fkzys@proton.me>
+                    https://github.com/fkzys/news_bot
+
+ SPDX-License-Identifier: AGPL-3.0-or-later
+
+ You should have received a copy of the GNU Affero General Public License
+ along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+pytest.importorskip("telethon")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = REPO_ROOT / "bin" / "telegram_get.py"
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("telegram_get_under_test", SCRIPT_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {SCRIPT_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+tg = _load_script()
+
+
+def _answer(text):
+    return 200, {"choices": [{"message": {"content": text}}]}
+
+
+class FakeLLM:
+    def __init__(self):
+        self.counts = {}
+        self.requests = []
+        self.routes = {}
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def _handler(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length)
+                path = self.path
+                owner.counts[path] = owner.counts.get(path, 0) + 1
+                request = {
+                    "path": path,
+                    "auth": self.headers.get("Authorization"),
+                    "body": json.loads(raw) if raw else None,
+                }
+                owner.requests.append(request)
+                route = owner.routes.get(path)
+                if route is None:
+                    code, payload = _answer("OK")
+                else:
+                    code, payload = route(owner.counts[path], request)
+                body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        return Handler
+
+    def url(self, name):
+        return f"http://127.0.0.1:{self._httpd.server_port}/{name}"
+
+    def _path(self, name):
+        return f"/{name}/chat/completions"
+
+    def route(self, name, handler):
+        self.routes[self._path(name)] = handler
+
+    def count(self, name):
+        return self.counts.get(self._path(name), 0)
+
+    def close(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+
+@pytest.fixture
+def llm():
+    server = FakeLLM()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_env(monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("TELEGRAM_GET_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setenv("NO_PROXY", "*")
+
+
+def _endpoint(server, name):
+    return tg.chat_completions_url(server.url(name))
+
+
+def _candidates(*specs):
+    return [tg.Candidate(endpoint, key, model) for endpoint, key, model in specs]
+
+
+def _range_args(start=None, end=None, days=0, hours=0, minutes=0, seconds=0):
+    return argparse.Namespace(
+        start=start,
+        end=end,
+        offset_days=days,
+        offset_hours=hours,
+        offset_minutes=minutes,
+        offset_seconds=seconds,
+    )
+
+
+def _set_argv(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["telegram_get.py", *argv])
+
+
+def _run_main(monkeypatch, argv):
+    _set_argv(monkeypatch, argv)
+    with pytest.raises(SystemExit) as exc_info:
+        tg.main()
+    return exc_info.value.code
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("https://api.example.com/v1", "https://api.example.com/v1/chat/completions"),
+        ("https://api.example.com/v1/", "https://api.example.com/v1/chat/completions"),
+        (
+            "https://api.example.com/v1/chat/completions",
+            "https://api.example.com/v1/chat/completions",
+        ),
+        (
+            "https://api.example.com/v1/chat/completions/",
+            "https://api.example.com/v1/chat/completions",
+        ),
+        ("http://localhost:11434/v1", "http://localhost:11434/v1/chat/completions"),
+        ("https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/chat/completions"),
+    ],
+)
+def test_chat_completions_url(endpoint, expected):
+    assert tg.chat_completions_url(endpoint) == expected
+
+
+def test_model_priority_keeps_endpoint_then_model():
+    candidates = tg.build_candidates(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "model"
+    )
+
+    assert [(c.endpoint, c.model) for c in candidates] == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://a/v1/chat/completions", "m2"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m2"),
+    ]
+
+
+def test_endpoint_priority_keeps_model_then_endpoint():
+    candidates = tg.build_candidates(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "endpoint"
+    )
+
+    assert [(c.endpoint, c.model) for c in candidates] == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://a/v1/chat/completions", "m2"),
+        ("https://b/v1/chat/completions", "m2"),
+    ]
+
+
+def test_single_key_is_reused_for_every_endpoint():
+    candidates = tg.build_candidates(
+        ["https://a/v1", "https://b/v1"], ["only"], ["m"], "model"
+    )
+
+    assert [c.api_key for c in candidates] == ["only", "only"]
+
+
+def test_keys_pair_with_endpoints():
+    candidates = tg.build_candidates(
+        ["https://a/v1", "https://b/v1"], ["k1", "k2"], ["m"], "model"
+    )
+
+    assert [c.api_key for c in candidates] == ["k1", "k2"]
+
+
+def test_key_count_must_match_endpoints():
+    with pytest.raises(ValueError, match="once per --llm-endpoint"):
+        tg.build_candidates(
+            ["https://a/v1", "https://b/v1"], ["k1", "k2", "k3"], ["m"], "model"
+        )
+
+
+def test_parse_naive_datetime_accepts_supported_formats():
+    tz = ZoneInfo("Europe/Moscow")
+    expected = datetime(2026, 11, 20, 10, 0, tzinfo=tz)
+
+    assert tg.parse_naive_datetime("2026-11-20-10:00", tz) == expected
+    assert tg.parse_naive_datetime("2026-11-20 10:00", tz) == expected
+
+
+def test_parse_naive_datetime_accepts_seconds():
+    tz = ZoneInfo("Europe/Moscow")
+    expected = datetime(2026, 11, 20, 10, 0, 30, tzinfo=tz)
+
+    assert tg.parse_naive_datetime("2026-11-20-10:00:30", tz) == expected
+    assert tg.parse_naive_datetime("2026-11-20 10:00:30", tz) == expected
+
+
+def test_parse_naive_datetime_rejects_unknown_format():
+    with pytest.raises(ValueError, match="Invalid datetime"):
+        tg.parse_naive_datetime("20-11-2026", ZoneInfo("Europe/Moscow"))
+
+
+def test_resolve_time_range_converts_both_bounds_to_utc():
+    tz = ZoneInfo("Europe/Moscow")
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+
+    start, end = tg.resolve_time_range(
+        _range_args("2026-11-20-10:00", "2026-11-20-11:00"), now, tz
+    )
+
+    assert start == datetime(2026, 11, 20, 7, 0, tzinfo=timezone.utc)
+    assert end == datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)
+
+
+def test_resolve_time_range_start_only_uses_now_as_end():
+    tz = ZoneInfo("Europe/Moscow")
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+
+    start, end = tg.resolve_time_range(_range_args(start="2026-11-20-10:00"), now, tz)
+
+    assert start == datetime(2026, 11, 20, 7, 0, tzinfo=timezone.utc)
+    assert end == now
+
+
+def test_resolve_time_range_end_only_uses_default_window():
+    tz = ZoneInfo("Europe/Moscow")
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+
+    start, end = tg.resolve_time_range(_range_args(end="2026-11-20-11:00"), now, tz)
+
+    assert end == datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)
+    assert start == end - timedelta(hours=12)
+
+
+def test_resolve_time_range_offsets_apply_to_missing_start():
+    tz = ZoneInfo("Europe/Moscow")
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+
+    start, end = tg.resolve_time_range(
+        _range_args(end="2026-11-20-11:00", hours=3), now, tz
+    )
+
+    assert end == datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)
+    assert start == end - timedelta(hours=3)
+
+
+def test_resolve_time_range_defaults_to_last_12_hours():
+    tz = ZoneInfo("UTC")
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+
+    start, end = tg.resolve_time_range(_range_args(), now, tz)
+
+    assert end == now
+    assert start == now - timedelta(hours=12)
+
+
+def test_resolve_time_range_rejects_reversed_bounds():
+    tz = ZoneInfo("UTC")
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+
+    with pytest.raises(ValueError, match="Start time must be before end time"):
+        tg.resolve_time_range(
+            _range_args("2026-11-21-10:00", "2026-11-20-10:00"), now, tz
+        )
+
+
+def test_chat_reference_strips_negative_100_prefix():
+    assert tg.chat_reference("-1001234567890") == tg.PeerChannel(1234567890)
+
+
+def test_chat_reference_keeps_other_numeric_ids():
+    assert tg.chat_reference("1001234567") == tg.PeerChannel(1001234567)
+
+
+def test_chat_reference_passes_usernames_and_links():
+    assert tg.chat_reference("@channel") == "@channel"
+    assert tg.chat_reference("https://t.me/channel") == "https://t.me/channel"
+
+
+def test_query_llm_posts_openai_payload(llm):
+    llm.route("ok", lambda attempt, request: _answer("ANSWER"))
+
+    answer = tg.query_llm(_endpoint(llm, "ok"), "KEY", "MODEL", "PROMPT", "CONTENT", 5)
+
+    assert answer == "ANSWER"
+    assert llm.requests == [
+        {
+            "path": "/ok/chat/completions",
+            "auth": "Bearer KEY",
+            "body": {
+                "model": "MODEL",
+                "messages": [
+                    {"role": "system", "content": "PROMPT"},
+                    {"role": "user", "content": "CONTENT"},
+                ],
+            },
+        }
+    ]
+
+
+def test_query_llm_returns_empty_string_for_null_content(llm):
+    llm.route("empty", lambda attempt, request: (200, {"choices": [{"message": {"content": None}}]}))
+
+    assert tg.query_llm(_endpoint(llm, "empty"), "K", "M", "P", "C", 5) == ""
+
+
+@pytest.mark.parametrize("code", [402, 429])
+def test_query_llm_marks_rate_limits_retryable(llm, code):
+    llm.route("limited", lambda attempt, request: (code, b"limit"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_llm(_endpoint(llm, "limited"), "K", "M", "P", "C", 5)
+
+    assert exc_info.value.rate_limited is True
+    assert exc_info.value.retryable is True
+    assert f"HTTP {code}" in str(exc_info.value)
+
+
+def test_query_llm_server_error_is_not_retryable(llm):
+    llm.route("broken", lambda attempt, request: (500, b"boom"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_llm(_endpoint(llm, "broken"), "K", "M", "P", "C", 5)
+
+    assert exc_info.value.rate_limited is False
+    assert exc_info.value.retryable is False
+    assert "HTTP 500" in str(exc_info.value)
+    assert "boom" in str(exc_info.value)
+
+
+def test_query_llm_rejects_invalid_json(llm):
+    llm.route("garbage", lambda attempt, request: (200, b"not json"))
+
+    with pytest.raises(tg.LLMError, match="not valid JSON") as exc_info:
+        tg.query_llm(_endpoint(llm, "garbage"), "K", "M", "P", "C", 5)
+
+    assert exc_info.value.retryable is False
+
+
+def test_query_llm_rejects_unexpected_structure(llm):
+    llm.route("weird", lambda attempt, request: (200, {"nope": True}))
+
+    with pytest.raises(tg.LLMError, match="Unexpected LLM response"):
+        tg.query_llm(_endpoint(llm, "weird"), "K", "M", "P", "C", 5)
+
+
+def test_query_llm_timeout_is_retryable(llm):
+    def slow(attempt, request):
+        time.sleep(1.0)
+        return _answer("LATE")
+
+    llm.route("slow", slow)
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_llm(_endpoint(llm, "slow"), "K", "M", "P", "C", 0.2)
+
+    assert exc_info.value.rate_limited is False
+    assert exc_info.value.retryable is True
+
+
+def test_query_fallback_first_candidate_wins(llm):
+    llm.route("one", lambda attempt, request: _answer("ONE"))
+
+    answer = tg.query_fallback(
+        _candidates((_endpoint(llm, "one"), "K", "m")), "P", "C", 5, None, 0.01
+    )
+
+    assert answer == "ONE"
+    assert llm.count("one") == 1
+
+
+def test_query_fallback_switches_on_server_error(llm):
+    llm.route("bad", lambda attempt, request: (500, b"boom"))
+    llm.route("good", lambda attempt, request: _answer("GOOD"))
+
+    answer = tg.query_fallback(
+        _candidates(
+            (_endpoint(llm, "bad"), "K", "m1"),
+            (_endpoint(llm, "good"), "K", "m2"),
+        ),
+        "P",
+        "C",
+        5,
+        None,
+        0.01,
+    )
+
+    assert answer == "GOOD"
+    assert llm.count("bad") == 1
+    assert llm.count("good") == 1
+
+
+def test_query_fallback_switches_on_rate_limit_when_alternative_exists(llm):
+    llm.route("limited", lambda attempt, request: (429, b"limit"))
+    llm.route("good", lambda attempt, request: _answer("GOOD"))
+
+    answer = tg.query_fallback(
+        _candidates(
+            (_endpoint(llm, "limited"), "K", "m1"),
+            (_endpoint(llm, "good"), "K", "m2"),
+        ),
+        "P",
+        "C",
+        5,
+        None,
+        0.01,
+    )
+
+    assert answer == "GOOD"
+    assert llm.count("limited") == 1
+    assert llm.count("good") == 1
+
+
+def test_query_fallback_retries_last_candidate_on_rate_limit(llm):
+    llm.route(
+        "limited",
+        lambda attempt, request: (429, b"limit") if attempt == 1 else _answer("LATE"),
+    )
+
+    answer = tg.query_fallback(
+        _candidates((_endpoint(llm, "limited"), "K", "m")), "P", "C", 5, 1, 0.01
+    )
+
+    assert answer == "LATE"
+    assert llm.count("limited") == 2
+
+
+def test_query_fallback_rate_limit_retries_can_be_disabled(llm):
+    llm.route("limited", lambda attempt, request: (429, b"limit"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_fallback(
+            _candidates((_endpoint(llm, "limited"), "K", "m")), "P", "C", 5, 0, 0.01
+        )
+
+    assert exc_info.value.rate_limited is True
+    assert llm.count("limited") == 1
+
+
+def test_query_fallback_does_not_retry_server_errors(llm):
+    llm.route("bad", lambda attempt, request: (500, b"boom"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_fallback(
+            _candidates((_endpoint(llm, "bad"), "K", "m")), "P", "C", 5, 3, 0.01
+        )
+
+    assert exc_info.value.retryable is False
+    assert llm.count("bad") == 1
+
+
+def test_query_fallback_retries_timeout_on_last_candidate(llm):
+    def slow_first(attempt, request):
+        if attempt == 1:
+            time.sleep(1.0)
+        return _answer("LATE")
+
+    llm.route("slow", slow_first)
+
+    answer = tg.query_fallback(
+        _candidates((_endpoint(llm, "slow"), "K", "m")), "P", "C", 0.2, 1, 0.01
+    )
+
+    assert answer == "LATE"
+    assert llm.count("slow") == 2
+
+
+def test_query_parallel_first_success_wins(llm):
+    def slow(attempt, request):
+        time.sleep(0.5)
+        return _answer("SLOW")
+
+    llm.route("slow", slow)
+    llm.route("fast", lambda attempt, request: _answer("FAST"))
+
+    answer = tg.query_parallel(
+        _candidates(
+            (_endpoint(llm, "slow"), "K", "m1"),
+            (_endpoint(llm, "fast"), "K", "m2"),
+        ),
+        "P",
+        "C",
+        5,
+        None,
+        0.01,
+    )
+
+    assert answer == "FAST"
+    assert llm.count("slow") == 1
+    assert llm.count("fast") == 1
+
+
+def test_query_parallel_aggregates_all_failures(llm):
+    llm.route("bad1", lambda attempt, request: (500, b"one"))
+    llm.route("bad2", lambda attempt, request: (500, b"two"))
+
+    with pytest.raises(tg.LLMError) as exc_info:
+        tg.query_parallel(
+            _candidates(
+                (_endpoint(llm, "bad1"), "K", "m1"),
+                (_endpoint(llm, "bad2"), "K", "m2"),
+            ),
+            "P",
+            "C",
+            5,
+            0,
+            0.01,
+        )
+
+    assert "one" in str(exc_info.value)
+    assert "two" in str(exc_info.value)
+
+
+def test_query_parallel_retries_rate_limited_batch(llm):
+    # query_parallel_once returns on the first success, so both endpoints must
+    # have their retry counted before either answers; otherwise the assertion
+    # races the winning thread's early return.
+    barrier = threading.Barrier(2)
+
+    def rate_limited_then_ok(attempt, request):
+        if attempt == 1:
+            return 429, b"limit"
+        barrier.wait(timeout=5)
+        return _answer("OK")
+
+    llm.route("p1", rate_limited_then_ok)
+    llm.route("p2", rate_limited_then_ok)
+
+    answer = tg.query_parallel(
+        _candidates(
+            (_endpoint(llm, "p1"), "K", "m1"),
+            (_endpoint(llm, "p2"), "K", "m2"),
+        ),
+        "P",
+        "C",
+        5,
+        1,
+        0.01,
+    )
+
+    assert answer == "OK"
+    assert llm.count("p1") == 2
+    assert llm.count("p2") == 2
+
+
+def test_parser_reads_secret_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_API_HASH", "ENVHASH")
+    monkeypatch.setenv("TELEGRAM_GET_SESSION_STRING", "ENVSESSION")
+
+    args = tg.build_parser().parse_args(["--api-id", "1"])
+
+    assert args.api_hash == "ENVHASH"
+    assert args.session_string == "ENVSESSION"
+
+
+def test_cli_overrides_secret_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_API_HASH", "ENVHASH")
+    monkeypatch.setenv("TELEGRAM_GET_SESSION_STRING", "ENVSESSION")
+
+    args = tg.build_parser().parse_args(
+        ["--api-id", "1", "--api-hash", "CLI", "--session-string", "CLISESSION"]
+    )
+
+    assert args.api_hash == "CLI"
+    assert args.session_string == "CLISESSION"
+
+
+def test_parser_reads_option_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_API_ID", "123")
+    monkeypatch.setenv("TELEGRAM_GET_CHAT", "@a, @b")
+    monkeypatch.setenv("TELEGRAM_GET_TZ", "Europe/Moscow")
+    monkeypatch.setenv("TELEGRAM_GET_HUMAN", "1")
+    monkeypatch.setenv("TELEGRAM_GET_FRAME", "no")
+    monkeypatch.setenv("TELEGRAM_GET_OFFSET_DAYS", "3")
+    monkeypatch.setenv("TELEGRAM_GET_START", "2026-11-20-10:00")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_ENDPOINT", "https://a/v1,https://b/v1")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_MODEL", "m1,m2")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_PROMPT", "Summarise")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_MODE", "parallel")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_RETRIES", "2")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_TIMEOUT", "7")
+    monkeypatch.setenv("TELEGRAM_GET_BOT_URL", "http://bot/publish")
+
+    args = tg.build_parser().parse_args([])
+
+    assert args.api_id == 123
+    assert args.chat == ["@a", "@b"]
+    assert args.tz == "Europe/Moscow"
+    assert args.human is True
+    assert args.frame is False
+    assert args.offset_days == 3.0
+    assert args.start == "2026-11-20-10:00"
+    assert args.llm_endpoint == ["https://a/v1", "https://b/v1"]
+    assert args.llm_model == ["m1", "m2"]
+    assert args.llm_prompt == "Summarise"
+    assert args.llm_mode == "parallel"
+    assert args.llm_retries == 2
+    assert args.llm_timeout == 7.0
+    assert args.bot_url == "http://bot/publish"
+
+
+def test_cli_overrides_option_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_TZ", "UTC")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_MODE", "parallel")
+
+    args = tg.build_parser().parse_args(["--tz", "Europe/Moscow", "--llm-mode", "fallback"])
+
+    assert args.tz == "Europe/Moscow"
+    assert args.llm_mode == "fallback"
+
+
+def test_option_env_appends_to_chat(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_CHAT", "@a")
+
+    args = tg.build_parser().parse_args(["--chat", "@b"])
+
+    assert args.chat == ["@a", "@b"]
+
+
+def test_help_does_not_leak_env_values(monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_GET_API_HASH", "SECRET_HASH")
+    monkeypatch.setenv("TELEGRAM_GET_SESSION_STRING", "SECRET_SESSION")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "SECRET_KEY")
+    monkeypatch.setenv("TELEGRAM_GET_API_ID", "424242")
+    monkeypatch.setenv("TELEGRAM_GET_CHAT", "@secret_chat")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_PROMPT", "SECRET_PROMPT")
+    monkeypatch.setenv("TELEGRAM_GET_BOT_URL", "http://secret/publish")
+    _set_argv(monkeypatch, ["--help"])
+
+    with pytest.raises(SystemExit):
+        tg.build_parser().parse_args()
+
+    output = capsys.readouterr().out
+    assert "SECRET_HASH" not in output
+    assert "SECRET_SESSION" not in output
+    assert "SECRET_KEY" not in output
+    assert "424242" not in output
+    assert "secret_chat" not in output
+    assert "SECRET_PROMPT" not in output
+    assert "http://secret/publish" not in output
+
+
+def test_main_requires_api_id(monkeypatch, capsys):
+    assert _run_main(monkeypatch, []) == 2
+    assert "TELEGRAM_GET_API_ID" in capsys.readouterr().err
+
+
+def test_main_requires_api_hash(monkeypatch, capsys):
+    assert _run_main(monkeypatch, ["--api-id", "1"]) == 2
+    assert "TELEGRAM_GET_API_HASH" in capsys.readouterr().err
+
+
+def test_main_requires_session(monkeypatch, capsys):
+    assert _run_main(monkeypatch, ["--api-id", "1", "--api-hash", "h"]) == 2
+    assert "TELEGRAM_GET_SESSION_STRING" in capsys.readouterr().err
+
+
+def test_main_requires_llm_endpoint_model_and_prompt(monkeypatch, capsys):
+    assert _run_main(monkeypatch, ["--api-id", "1", "--llm-model", "m"]) == 2
+    assert "--llm-endpoint" in capsys.readouterr().err
+
+
+def test_main_rejects_llm_with_generate_session(monkeypatch, capsys):
+    code = _run_main(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--generate-session",
+            "--llm-endpoint",
+            "http://a",
+            "--llm-model",
+            "m",
+            "--llm-prompt",
+            "p",
+            "--llm-api-key",
+            "k",
+        ],
+    )
+
+    assert code == 2
+    assert "cannot be used with --generate-session" in capsys.readouterr().err
+
+
+def test_main_rejects_key_count_mismatch(monkeypatch, capsys):
+    code = _run_main(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--llm-endpoint",
+            "http://a",
+            "--llm-endpoint",
+            "http://b",
+            "--llm-model",
+            "m",
+            "--llm-prompt",
+            "p",
+            "--llm-api-key",
+            "k1",
+            "--llm-api-key",
+            "k2",
+            "--llm-api-key",
+            "k3",
+        ],
+    )
+
+    assert code == 2
+    assert "once per --llm-endpoint" in capsys.readouterr().err
+
+
+def test_main_requires_llm_key(monkeypatch, capsys):
+    code = _run_main(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--llm-endpoint",
+            "http://a",
+            "--llm-model",
+            "m",
+            "--llm-prompt",
+            "p",
+        ],
+    )
+
+    assert code == 2
+    assert "TELEGRAM_GET_LLM_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra", "needle"),
+    [
+        (("--llm-retries", "-1"), "--llm-retries"),
+        (("--llm-retry-delay", "-1"), "--llm-retry-delay"),
+        (("--llm-timeout", "0"), "--llm-timeout"),
+    ],
+)
+def test_main_validates_llm_numbers(monkeypatch, capsys, extra, needle):
+    argv = [
+        "--api-id",
+        "1",
+        "--llm-endpoint",
+        "http://a",
+        "--llm-model",
+        "m",
+        "--llm-prompt",
+        "p",
+        "--llm-api-key",
+        "k",
+        *extra,
+    ]
+
+    assert _run_main(monkeypatch, argv) == 2
+    assert needle in capsys.readouterr().err
+
+
+def test_main_help_lists_llm_options(monkeypatch, capsys):
+    assert _run_main(monkeypatch, ["--help"]) == 0
+    output = capsys.readouterr().out
+
+    for flag in (
+        "--llm-endpoint",
+        "--llm-api-key",
+        "--llm-model",
+        "--llm-prompt",
+        "--llm-mode",
+        "--llm-priority",
+        "--llm-retries",
+        "--llm-retry-delay",
+        "--llm-timeout",
+    ):
+        assert flag in output
+
+
+@pytest.fixture
+def wiring(monkeypatch):
+    calls = {}
+
+    async def fake_async(args, tz, start, end):
+        calls["chat"] = list(args.chat or [])
+        print("FETCHED")
+
+    def fake_fallback(candidates, prompt, content, timeout, retries, delay):
+        calls.update(
+            mode="fallback",
+            candidates=list(candidates),
+            prompt=prompt,
+            content=content,
+            timeout=timeout,
+            retries=retries,
+            delay=delay,
+        )
+        return "ANSWER"
+
+    def fake_parallel(candidates, prompt, content, timeout, retries, delay):
+        calls.update(
+            mode="parallel",
+            candidates=list(candidates),
+            prompt=prompt,
+            content=content,
+            timeout=timeout,
+            retries=retries,
+            delay=delay,
+        )
+        return "PARALLEL"
+
+    monkeypatch.setattr(tg, "async_main", fake_async)
+    monkeypatch.setattr(tg, "query_fallback", fake_fallback)
+    monkeypatch.setattr(tg, "query_parallel", fake_parallel)
+    return calls
+
+
+def test_main_fallback_uses_env_key_and_captured_output(monkeypatch, capsys, wiring):
+    monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "ENVKEY")
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-endpoint",
+            "http://b/v1",
+            "--llm-model",
+            "m",
+        ],
+    )
+
+    tg.main()
+
+    assert capsys.readouterr().out == "ANSWER\n"
+    assert wiring["mode"] == "fallback"
+    assert wiring["content"] == "FETCHED\n"
+    assert [c.endpoint for c in wiring["candidates"]] == [
+        "http://a/v1/chat/completions",
+        "http://b/v1/chat/completions",
+    ]
+    assert [c.api_key for c in wiring["candidates"]] == ["ENVKEY", "ENVKEY"]
+    assert wiring["timeout"] == 120.0
+    assert wiring["retries"] is None
+    assert wiring["delay"] == 5.0
+
+
+def test_main_parallel_mode_calls_query_parallel(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-mode",
+            "parallel",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-model",
+            "m",
+            "--llm-api-key",
+            "k",
+        ],
+    )
+
+    tg.main()
+
+    assert capsys.readouterr().out == "PARALLEL\n"
+    assert wiring["mode"] == "parallel"
+
+
+def test_main_forwards_priority_and_retry_options(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-endpoint",
+            "http://b/v1",
+            "--llm-model",
+            "m1",
+            "--llm-model",
+            "m2",
+            "--llm-api-key",
+            "k",
+            "--llm-priority",
+            "endpoint",
+            "--llm-retries",
+            "2",
+            "--llm-retry-delay",
+            "0.5",
+            "--llm-timeout",
+            "7",
+        ],
+    )
+
+    tg.main()
+
+    assert [(c.endpoint, c.model) for c in wiring["candidates"]] == [
+        ("http://a/v1/chat/completions", "m1"),
+        ("http://b/v1/chat/completions", "m1"),
+        ("http://a/v1/chat/completions", "m2"),
+        ("http://b/v1/chat/completions", "m2"),
+    ]
+    assert wiring["retries"] == 2
+    assert wiring["delay"] == 0.5
+    assert wiring["timeout"] == 7.0
+
+
+def test_main_pairs_per_endpoint_keys(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-endpoint",
+            "http://b/v1",
+            "--llm-model",
+            "m",
+            "--llm-api-key",
+            "k1",
+            "--llm-api-key",
+            "k2",
+        ],
+    )
+
+    tg.main()
+
+    assert [c.api_key for c in wiring["candidates"]] == ["k1", "k2"]
+
+
+def test_main_splits_chat_values(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a,@b",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-model",
+            "m",
+            "--llm-api-key",
+            "k",
+        ],
+    )
+
+    tg.main()
+
+    assert wiring["chat"] == ["@a", "@b"]
+
+
+def test_main_publishes_to_bot_without_stdout(monkeypatch, capsys, wiring):
+    published = {}
+
+    def fake_publish(url, text, token):
+        published.update(url=url, text=text, token=token)
+
+    monkeypatch.setattr(tg, "publish_to_bot", fake_publish)
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-model",
+            "m",
+            "--llm-api-key",
+            "k",
+            "--bot-url",
+            "http://bot/publish",
+            "--bot-publish-token",
+            "tok",
+        ],
+    )
+
+    tg.main()
+
+    assert capsys.readouterr().out == ""
+    assert published == {
+        "url": "http://bot/publish",
+        "text": "ANSWER",
+        "token": "tok",
+    }
+
+
+def test_main_exits_when_bot_publish_fails(monkeypatch, wiring):
+    def fail(*args):
+        raise OSError("down")
+
+    monkeypatch.setattr(tg, "publish_to_bot", fail)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-model",
+            "m",
+            "--llm-api-key",
+            "k",
+            "--bot-url",
+            "http://bot/publish",
+        ],
+    )
+    assert code == "Failed to publish to bot: down"
+
+
+def test_main_llm_error_exits_with_message(monkeypatch, wiring):
+    def fail(*args, **kwargs):
+        raise tg.LLMError("boom")
+
+    monkeypatch.setattr(tg, "query_fallback", fail)
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-model",
+            "m",
+            "--llm-api-key",
+            "k",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        tg.main()
+
+    assert exc_info.value.code == "boom"

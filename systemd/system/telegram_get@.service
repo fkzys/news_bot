@@ -1,0 +1,16 @@
+[Unit]
+Description=Fetch Telegram channels, summarise with an LLM, publish to the bot (%i h window)
+After=network.target news_bot.service
+Wants=network.target news_bot.service
+
+[Service]
+Type=oneshot
+User=telegram_get
+Group=telegram_get
+WorkingDirectory=/opt/telegram_get
+EnvironmentFile=/etc/telegram_get.conf
+StateDirectory=telegram_get
+# telethon lives in a private venv under /var/lib (StateDirectory above); flock
+# serialises the setup when several timer instances catch up at once.
+ExecStartPre=/usr/bin/flock /var/lib/telegram_get/.venv.lock /bin/sh -c 'test -x /var/lib/telegram_get/venv/bin/python || /usr/bin/python -m venv /var/lib/telegram_get/venv; /var/lib/telegram_get/venv/bin/python -c "import telethon" 2>/dev/null || /var/lib/telegram_get/venv/bin/pip install --quiet --disable-pip-version-check telethon'
+ExecStart=/var/lib/telegram_get/venv/bin/python /opt/telegram_get/telegram_get.py $TELEGRAM_GET_ARGS --offset-hours %i

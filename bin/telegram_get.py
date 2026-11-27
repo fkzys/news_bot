@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""
+ Copyright (C) 2026 fkzys <fkzys@proton.me>
+                    https://github.com/fkzys/news_bot
+
+ SPDX-License-Identifier: AGPL-3.0-or-later
+
+ You should have received a copy of the GNU Affero General Public License
+ along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import io
+import json
+import os
+import queue
+import shutil
+import sys
+import textwrap
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from typing import NamedTuple, Optional, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+from telethon.errors import SessionPasswordNeededError
+from telethon.tl.custom import Message
+from telethon.tl.types import Channel, PeerChannel
+
+
+def env(name: str, default: Optional[str] = None) -> Optional[str]:
+    """Return an environment value, treating an empty string as unset."""
+    value = os.environ.get(name)
+    return value if value else default
+
+
+def env_list(name: str, sep: str = ",") -> Optional[list[str]]:
+    value = os.environ.get(name)
+    if not value:
+        return None
+    return [item.strip() for item in value.split(sep) if item.strip()]
+
+
+def env_flag(name: str) -> bool:
+    value = os.environ.get(name)
+    return bool(value) and value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Fetch messages from Telegram channels for a given time range, "
+            "list available channels, or generate a StringSession."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Generate a session string once
+  %(prog)s --generate-session --api-id 123 --api-hash abc
+
+  # List channels
+  %(prog)s --list-channels --api-id 123 --api-hash abc --session-string "..."
+
+  # Fetch last 12 hours (default)
+  %(prog)s --api-id 123 --api-hash abc --session-string "..." --chat @ch
+
+  # Fetch last 3 days
+  %(prog)s ... --offset-days 3
+
+  # Fetch an absolute range
+  %(prog)s ... --start "2026-11-20-10:00" --end "2026-11-25-18:00" --tz Europe/Moscow
+
+  # Fetch everything since a point (end defaults to now)
+  %(prog)s ... --start "2026-11-20-10:00"
+
+  # Fetch the 12 hours before a point (start defaults to the offset window)
+  %(prog)s ... --end "2026-11-25-18:00"
+
+  # Human-readable output: channel titles, whole-second timestamps
+  %(prog)s ... --chat @ch --human
+
+  # Fetch several channels at once
+  %(prog)s ... --chat @a @b -1001234567890
+
+  # Frame each message in a box
+  %(prog)s ... --chat @ch --human --frame
+
+  # Summarise with an LLM, falling back across models and endpoints
+  %(prog)s ... --chat @ch --llm-prompt "Summarise the news" \\
+      --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini \\
+      --llm-endpoint https://openrouter.ai/api/v1 --llm-model deepseek/deepseek-chat
+
+  # Query every candidate at once and take the first answer
+  %(prog)s ... --chat @ch --llm-mode parallel --llm-prompt "Summarise the news" \\
+      --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini
+
+LLM keys are read from TELEGRAM_GET_LLM_KEY unless --llm-api-key is given.
+
+Media-only messages (no text or caption) are skipped.
+""",
+    )
+
+    parser.add_argument(
+        "--generate-session", action="store_true",
+        default=env_flag("TELEGRAM_GET_GENERATE_SESSION"),
+        help="Interactively log in and print a StringSession, then exit "
+             "(env: TELEGRAM_GET_GENERATE_SESSION)",
+    )
+    parser.add_argument(
+        "--list-channels", action="store_true",
+        default=env_flag("TELEGRAM_GET_LIST_CHANNELS"),
+        help="List all channels (ID, title, username, invite link) and exit "
+             "(env: TELEGRAM_GET_LIST_CHANNELS)",
+    )
+    parser.add_argument(
+        "--api-id", type=int,
+        default=env("TELEGRAM_GET_API_ID"),
+        help="Telegram API ID (from my.telegram.org); env: TELEGRAM_GET_API_ID",
+    )
+    parser.add_argument(
+        "--api-hash",
+        default=env("TELEGRAM_GET_API_HASH"),
+        help="Telegram API hash (from my.telegram.org); env: TELEGRAM_GET_API_HASH",
+    )
+    # Without a saved session the client falls back to an interactive phone
+    # prompt on every run, which breaks automation.
+    parser.add_argument(
+        "--session-string",
+        default=env("TELEGRAM_GET_SESSION_STRING"),
+        help="Telethon StringSession for non-interactive authentication "
+             "(env: TELEGRAM_GET_SESSION_STRING; not needed with --generate-session)",
+    )
+    parser.add_argument(
+        "--chat", action="extend", nargs="+",
+        default=env_list("TELEGRAM_GET_CHAT"),
+        help="Channel username, invite link, or ID (space- or comma-separated, repeatable; "
+             "required unless --list-channels or --generate-session; env: TELEGRAM_GET_CHAT)",
+    )
+    parser.add_argument(
+        "--human", "--human-readable", action="store_true",
+        default=env_flag("TELEGRAM_GET_HUMAN"),
+        help="Show channel titles and whole-second timestamps without UTC offsets "
+             "(env: TELEGRAM_GET_HUMAN)",
+    )
+    parser.add_argument(
+        "--frame", "--box", action="store_true",
+        default=env_flag("TELEGRAM_GET_FRAME"),
+        help="Draw a box around each message (env: TELEGRAM_GET_FRAME)",
+    )
+    # Telegram stores message dates in UTC; an explicit timezone makes
+    # CLI-provided dates unambiguous and comparable.
+    parser.add_argument(
+        "--tz", default=env("TELEGRAM_GET_TZ", "UTC"),
+        help="IANA timezone name for interpreting --start/--end (default: UTC; "
+             "env: TELEGRAM_GET_TZ)",
+    )
+
+    rel = parser.add_argument_group("relative range")
+    rel.add_argument("--offset-days", type=float, default=env("TELEGRAM_GET_OFFSET_DAYS", 0))
+    rel.add_argument("--offset-hours", type=float, default=env("TELEGRAM_GET_OFFSET_HOURS", 0))
+    rel.add_argument("--offset-minutes", type=float, default=env("TELEGRAM_GET_OFFSET_MINUTES", 0))
+    rel.add_argument("--offset-seconds", type=float, default=env("TELEGRAM_GET_OFFSET_SECONDS", 0))
+
+    abs_group = parser.add_argument_group("absolute range")
+    abs_group.add_argument(
+        "--start",
+        default=env("TELEGRAM_GET_START"),
+        help="Start datetime in --tz, e.g. '2026-11-20-10:00' (env: TELEGRAM_GET_START)",
+    )
+    abs_group.add_argument(
+        "--end",
+        default=env("TELEGRAM_GET_END"),
+        help="End datetime in --tz, e.g. '2026-11-25-18:00' (env: TELEGRAM_GET_END)",
+    )
+
+    llm = parser.add_argument_group("LLM")
+    llm.add_argument(
+        "--llm-endpoint", action="append", metavar="URL",
+        default=env_list("TELEGRAM_GET_LLM_ENDPOINT"),
+        help="Base URL (e.g. https://api.openai.com/v1) or full chat completions URL; "
+             "repeatable, tried in order (env: TELEGRAM_GET_LLM_ENDPOINT)",
+    )
+    llm.add_argument(
+        "--llm-api-key", action="append", metavar="KEY",
+        help="Bearer token; give once for all endpoints or once per endpoint "
+             "(env: TELEGRAM_GET_LLM_KEY)",
+    )
+    llm.add_argument(
+        "--llm-model", action="append", metavar="MODEL",
+        default=env_list("TELEGRAM_GET_LLM_MODEL"),
+        help="Model name; repeatable, tried in order (env: TELEGRAM_GET_LLM_MODEL)",
+    )
+    llm.add_argument(
+        "--llm-prompt",
+        default=env("TELEGRAM_GET_LLM_PROMPT"),
+        help="System prompt; the script output is sent as the user message "
+             "(env: TELEGRAM_GET_LLM_PROMPT)",
+    )
+    llm.add_argument(
+        "--llm-mode", choices=("fallback", "parallel"),
+        default=env("TELEGRAM_GET_LLM_MODE"),
+        help="fallback (default): try candidates one by one; "
+             "parallel: query all at once and take the first answer "
+             "(env: TELEGRAM_GET_LLM_MODE)",
+    )
+    llm.add_argument(
+        "--llm-priority", choices=("model", "endpoint"),
+        default=env("TELEGRAM_GET_LLM_PRIORITY"),
+        help="What to switch first on non-rate-limit errors (default: model; "
+             "env: TELEGRAM_GET_LLM_PRIORITY)",
+    )
+    llm.add_argument(
+        "--llm-retries", type=int, metavar="N",
+        default=env("TELEGRAM_GET_LLM_RETRIES"),
+        help="Rate-limit retries of the last candidate; default: unlimited, 0 disables "
+             "(env: TELEGRAM_GET_LLM_RETRIES)",
+    )
+    llm.add_argument(
+        "--llm-retry-delay", type=float, metavar="SEC",
+        default=env("TELEGRAM_GET_LLM_RETRY_DELAY"),
+        help="Initial rate-limit backoff in seconds, doubled each retry (default: 5; "
+             "env: TELEGRAM_GET_LLM_RETRY_DELAY)",
+    )
+    llm.add_argument(
+        "--llm-timeout", type=float, metavar="SEC",
+        default=env("TELEGRAM_GET_LLM_TIMEOUT"),
+        help="Per-request timeout in seconds (default: 120; env: TELEGRAM_GET_LLM_TIMEOUT)",
+    )
+
+    bot = parser.add_argument_group("Bot delivery")
+    bot.add_argument(
+        "--bot-url", default=env("TELEGRAM_GET_BOT_URL"), metavar="URL",
+        help="POST the LLM answer to this bot endpoint (env: TELEGRAM_GET_BOT_URL)",
+    )
+    bot.add_argument(
+        "--bot-publish-token", default=env("TELEGRAM_GET_BOT_PUBLISH_TOKEN"),
+        metavar="TOKEN",
+        help="X-Publish-Token for --bot-url (env: TELEGRAM_GET_BOT_PUBLISH_TOKEN)",
+    )
+
+    return parser
+
+
+def parse_naive_datetime(value: str, tz: ZoneInfo) -> datetime:
+    formats = (
+        "%Y-%m-%d-%H:%M",      # 2026-11-26-18:00
+        "%Y-%m-%d %H:%M",      # 2026-11-26 18:00
+        "%Y-%m-%d-%H:%M:%S",   # 2026-11-26-18:00:00
+        "%Y-%m-%d %H:%M:%S",   # 2026-11-26 18:00:00
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt).replace(tzinfo=tz)
+        except ValueError:
+            continue
+    raise ValueError(
+        f"Invalid datetime '{value}'. Expected 'YYYY-MM-DD-HH:MM' or "
+        "'YYYY-MM-DD HH:MM' (seconds optional)."
+    )
+
+
+def resolve_time_range(
+    args: argparse.Namespace,
+    now_utc: datetime,
+    tz: ZoneInfo,
+) -> tuple[datetime, datetime]:
+    # Either bound may be omitted: end defaults to now, start to the offset
+    # window (12h by default) before end.
+    delta = timedelta(
+        days=args.offset_days,
+        hours=args.offset_hours,
+        minutes=args.offset_minutes,
+        seconds=args.offset_seconds,
+    )
+    if delta == timedelta(0):
+        delta = timedelta(hours=12)
+
+    start = parse_naive_datetime(args.start, tz) if args.start is not None else None
+    end = parse_naive_datetime(args.end, tz) if args.end is not None else None
+
+    if end is None:
+        end = now_utc
+    if start is None:
+        start = end - delta
+
+    start = start.astimezone(timezone.utc)
+    end = end.astimezone(timezone.utc)
+    if start > end:
+        raise ValueError("Start time must be before end time")
+    return start, end
+
+
+async def generate_session(api_id: int, api_hash: str) -> None:
+    client = TelegramClient(StringSession(), api_id, api_hash)
+    await client.connect()
+    try:
+        phone = input("Phone number (e.g. +79991234567): ").strip()
+        await client.send_code_request(phone)
+        code = input("Verification code from Telegram: ").strip()
+        try:
+            await client.sign_in(phone, code=code)
+        except SessionPasswordNeededError:
+            password = input("Two-step verification password: ").strip()
+            await client.sign_in(password=password)
+        session_string = client.session.save()
+        print("\nSession string (store it securely):\n")
+        print(session_string)
+        print(
+            "\nUse it with --session-string in subsequent runs. "
+            "Never share it — it grants full access to the account."
+        )
+    finally:
+        await client.disconnect()
+
+
+async def list_channels(client: TelegramClient) -> None:
+    async for dialog in client.iter_dialogs(limit=None):
+        if not isinstance(dialog.entity, Channel):
+            continue
+        entity = dialog.entity
+        usernames = getattr(entity, "usernames", None)
+        username = usernames[0].username if usernames else getattr(entity, "username", None)
+        username_str = f"@{username}" if username else "—"
+        invite_link = getattr(entity, "invite_link", None) or "—"
+        kind = "broadcast" if getattr(entity, "broadcast", False) else "supergroup"
+        print(
+            f"ID: {dialog.id} | Kind: {kind} | Title: {entity.title} | "
+            f"Username: {username_str} | Invite: {invite_link}"
+        )
+
+
+def chat_reference(chat: str) -> Union[str, PeerChannel]:
+    # Numeric channel IDs must be wrapped in PeerChannel, otherwise Telethon
+    # resolves them as user IDs.
+    if chat.lstrip("-").isdigit():
+        raw_id = chat.lstrip("-")
+        if chat.startswith("-100"):
+            raw_id = raw_id[3:]
+        return PeerChannel(int(raw_id))
+    return chat
+
+
+async def fetch_channel_history(
+    client: TelegramClient,
+    chat: str,
+    start: datetime,
+    end: datetime,
+) -> list[Message]:
+    chat_ref = chat_reference(chat)
+
+    collected = []
+    # Oldest to newest, so the loop can stop at the first message past `end`.
+    async for message in client.iter_messages(chat_ref, reverse=True, offset_date=start):
+        if message.date > end:
+            break
+        if message.text:
+            collected.append(message)
+    return collected
+
+
+def print_message(msg: Message, tz: ZoneInfo, frame: bool) -> None:
+    stamp = f"[{msg.date.astimezone(tz):%Y-%m-%d %H:%M:%S}]"
+    text = msg.text or ""
+    if not frame:
+        print(f"  {stamp} {text}")
+        return
+
+    max_inner = min(shutil.get_terminal_size(fallback=(80, 24)).columns, 100) - 6
+    lines = [stamp]
+    for raw in text.splitlines() or [""]:
+        lines.extend(textwrap.wrap(raw, width=max_inner) or [""])
+
+    inner = max(len(line) for line in lines)
+    print("  ┌" + "─" * (inner + 2) + "┐")
+    for line in lines:
+        print(f"  │ {line:<{inner}} │")
+    print("  └" + "─" * (inner + 2) + "┘")
+
+
+def chat_completions_url(endpoint: str) -> str:
+    base = endpoint.rstrip("/")
+    return base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+
+
+class LLMError(Exception):
+    def __init__(
+        self,
+        message: str,
+        rate_limited: bool = False,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.rate_limited = rate_limited
+        self.retryable = retryable or rate_limited
+
+
+class Candidate(NamedTuple):
+    endpoint: str
+    api_key: str
+    model: str
+
+
+def build_candidates(
+    endpoints: list[str],
+    api_keys: list[str],
+    models: list[str],
+    priority: str,
+) -> list[Candidate]:
+    if len(api_keys) == 1:
+        api_keys = api_keys * len(endpoints)
+    if len(api_keys) != len(endpoints):
+        raise ValueError("--llm-api-key must be given once or once per --llm-endpoint")
+    if priority == "endpoint":
+        return [
+            Candidate(chat_completions_url(endpoint), api_key, model)
+            for model in models
+            for endpoint, api_key in zip(endpoints, api_keys)
+        ]
+    return [
+        Candidate(chat_completions_url(endpoint), api_key, model)
+        for endpoint, api_key in zip(endpoints, api_keys)
+        for model in models
+    ]
+
+
+def query_llm(
+    endpoint: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    content: str,
+    timeout: float,
+) -> str:
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": content},
+        ],
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise LLMError(
+            f"LLM request failed: HTTP {exc.code}: {detail}",
+            rate_limited=exc.code in (402, 429),
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise LLMError(
+            f"LLM request failed: {exc.reason}",
+            retryable=isinstance(exc.reason, TimeoutError),
+        ) from exc
+    except TimeoutError as exc:
+        raise LLMError("LLM request timed out", retryable=True) from exc
+    except json.JSONDecodeError as exc:
+        raise LLMError(f"LLM response is not valid JSON: {exc}") from exc
+
+    try:
+        return body["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError(f"Unexpected LLM response: {body}") from exc
+
+
+def publish_to_bot(
+    url: str, text: str, token: Optional[str], timeout: float = 10.0
+) -> None:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Publish-Token"] = token
+    payload = json.dumps({"text": text}).encode("utf-8")
+    request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read()
+
+
+def query_fallback(
+    candidates: list[Candidate],
+    prompt: str,
+    content: str,
+    timeout: float,
+    retries: Optional[int],
+    retry_delay: float,
+) -> str:
+    index = 0
+    retry = 0
+    wait = retry_delay
+    while True:
+        candidate = candidates[index]
+        print(f"Trying {candidate.model} at {candidate.endpoint}...", file=sys.stderr)
+        try:
+            return query_llm(
+                candidate.endpoint,
+                candidate.api_key,
+                candidate.model,
+                prompt,
+                content,
+                timeout,
+            )
+        except LLMError as exc:
+            if index + 1 < len(candidates):
+                index += 1
+                continue
+            if not exc.retryable:
+                raise
+            if retries is not None and retry >= retries:
+                raise
+            print(f"Retrying in {wait:g}s...", file=sys.stderr)
+            time.sleep(wait)
+            retry += 1
+            wait *= 2
+
+
+def query_parallel_once(
+    candidates: list[Candidate],
+    prompt: str,
+    content: str,
+    timeout: float,
+) -> str:
+    results = queue.Queue()
+
+    def worker(candidate: Candidate) -> None:
+        try:
+            answer = query_llm(
+                candidate.endpoint,
+                candidate.api_key,
+                candidate.model,
+                prompt,
+                content,
+                timeout,
+            )
+        except LLMError as exc:
+            results.put((False, exc))
+        else:
+            results.put((True, answer))
+
+    for candidate in candidates:
+        threading.Thread(target=worker, args=(candidate,), daemon=True).start()
+
+    errors = []
+    for _ in candidates:
+        ok, value = results.get()
+        if ok:
+            return value
+        errors.append(value)
+
+    raise LLMError(
+        "; ".join(str(error) for error in errors),
+        rate_limited=any(error.rate_limited for error in errors),
+        retryable=any(error.retryable for error in errors),
+    )
+
+
+def query_parallel(
+    candidates: list[Candidate],
+    prompt: str,
+    content: str,
+    timeout: float,
+    retries: Optional[int],
+    retry_delay: float,
+) -> str:
+    retry = 0
+    wait = retry_delay
+    while True:
+        print(f"Querying {len(candidates)} candidate(s) in parallel...", file=sys.stderr)
+        try:
+            return query_parallel_once(candidates, prompt, content, timeout)
+        except LLMError as exc:
+            if not exc.retryable:
+                raise
+            if retries is not None and retry >= retries:
+                raise
+            print(f"Retrying in {wait:g}s...", file=sys.stderr)
+            time.sleep(wait)
+            retry += 1
+            wait *= 2
+
+
+async def async_main(
+    args: argparse.Namespace,
+    tz: ZoneInfo,
+    start: Optional[datetime],
+    end: Optional[datetime],
+) -> None:
+    if args.generate_session:
+        await generate_session(args.api_id, args.api_hash)
+        return
+
+    try:
+        client = TelegramClient(StringSession(args.session_string), args.api_id, args.api_hash)
+    except ValueError as exc:
+        sys.exit(f"Invalid --session-string: {exc}")
+
+    await client.connect()
+    try:
+        if not await client.is_user_authorized():
+            sys.exit("Session string is not authorised; run with --generate-session to create one.")
+
+        if args.list_channels:
+            await list_channels(client)
+            return
+
+        if args.human:
+            print(
+                f"Fetching from {start.astimezone(tz):%Y-%m-%d %H:%M:%S} "
+                f"to {end.astimezone(tz):%Y-%m-%d %H:%M:%S} ({args.tz})"
+            )
+            print(f"UTC range: {start:%Y-%m-%d %H:%M:%S} — {end:%Y-%m-%d %H:%M:%S}\n")
+        else:
+            print(f"Fetching from {start.astimezone(tz)} to {end.astimezone(tz)} ({args.tz})")
+            print(f"UTC range: {start} — {end}\n")
+
+        for chat in args.chat:
+            if args.human:
+                try:
+                    entity = await client.get_entity(chat_reference(chat))
+                except ValueError:
+                    title = chat
+                else:
+                    title = getattr(entity, "title", None) or chat
+                print(f'=== "{title}" ===')
+            else:
+                print(f"=== {chat} ===")
+            messages = await fetch_channel_history(client, chat, start, end)
+            if not messages:
+                print("  (no text messages in range)\n")
+                continue
+            for msg in messages:
+                print_message(msg, tz, args.frame)
+            print(f"  — {len(messages)} message(s)\n")
+    finally:
+        await client.disconnect()
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if args.chat:
+        args.chat = [
+            chat.strip()
+            for value in args.chat
+            for chat in value.split(",")
+            if chat.strip()
+        ]
+
+    try:
+        tz = ZoneInfo(args.tz)
+    except ZoneInfoNotFoundError:
+        parser.error(f"Unknown timezone: {args.tz}")
+
+    endpoints = args.llm_endpoint or []
+    models = args.llm_model or []
+    api_keys = args.llm_api_key or []
+    mode = args.llm_mode or "fallback"
+    priority = args.llm_priority or "model"
+    retry_delay = 5.0 if args.llm_retry_delay is None else args.llm_retry_delay
+    timeout = 120.0 if args.llm_timeout is None else args.llm_timeout
+    llm_requested = bool(
+        endpoints
+        or models
+        or api_keys
+        or args.llm_prompt
+        or args.llm_mode
+        or args.llm_priority
+        or args.llm_retries is not None
+        or args.llm_retry_delay is not None
+        or args.llm_timeout is not None
+    )
+
+    if args.bot_url and not llm_requested:
+        parser.error("--bot-url requires LLM mode")
+
+    candidates = []
+    if llm_requested:
+        if args.generate_session:
+            parser.error("LLM options cannot be used with --generate-session")
+        if not endpoints or not models or not args.llm_prompt:
+            parser.error(
+                "--llm-endpoint, --llm-model and --llm-prompt are required for LLM mode"
+            )
+        if not api_keys:
+            env_key = os.environ.get("TELEGRAM_GET_LLM_KEY")
+            if env_key:
+                api_keys = [env_key]
+        if not api_keys:
+            parser.error("--llm-api-key (or TELEGRAM_GET_LLM_KEY) is required for LLM mode")
+        if args.llm_retries is not None and args.llm_retries < 0:
+            parser.error("--llm-retries must be >= 0")
+        if args.llm_retry_delay is not None and args.llm_retry_delay < 0:
+            parser.error("--llm-retry-delay must be >= 0")
+        if args.llm_timeout is not None and args.llm_timeout <= 0:
+            parser.error("--llm-timeout must be > 0")
+        try:
+            candidates = build_candidates(endpoints, api_keys, models, priority)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    if args.api_id is None:
+        parser.error("--api-id is required (or set TELEGRAM_GET_API_ID)")
+
+    if not args.api_hash:
+        parser.error("--api-hash is required (or set TELEGRAM_GET_API_HASH)")
+
+    if not args.generate_session and not args.session_string:
+        parser.error(
+            "--session-string (or TELEGRAM_GET_SESSION_STRING) is required "
+            "unless --generate-session is used"
+        )
+
+    start = end = None
+    if not args.generate_session and not args.list_channels:
+        if not args.chat:
+            parser.error("--chat is required unless --list-channels or --generate-session is used")
+        try:
+            start, end = resolve_time_range(args, datetime.now(timezone.utc), tz)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    if llm_requested:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            asyncio.run(async_main(args, tz, start, end))
+        try:
+            if mode == "parallel":
+                answer = query_parallel(
+                    candidates,
+                    args.llm_prompt,
+                    buffer.getvalue(),
+                    timeout,
+                    args.llm_retries,
+                    retry_delay,
+                )
+            else:
+                answer = query_fallback(
+                    candidates,
+                    args.llm_prompt,
+                    buffer.getvalue(),
+                    timeout,
+                    args.llm_retries,
+                    retry_delay,
+                )
+        except LLMError as exc:
+            sys.exit(str(exc))
+        if args.bot_url:
+            try:
+                publish_to_bot(args.bot_url, answer, args.bot_publish_token)
+            except (urllib.error.URLError, OSError) as exc:
+                sys.exit(f"Failed to publish to bot: {exc}")
+        else:
+            print(answer)
+    else:
+        asyncio.run(async_main(args, tz, start, end))
+
+
+if __name__ == "__main__":
+    main()
