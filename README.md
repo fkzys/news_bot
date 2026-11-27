@@ -43,16 +43,44 @@ pacman -Rns news_bot
 git clone https://github.com/fkzys/news_bot.git
 cd news_bot
 python3 -m venv .venv
-.venv/bin/pip install telethon==1.46.0
+.venv/bin/pip install -r requirements.txt
 ```
 
 Run the scripts from the checkout (`bin/telegram_get.py`, `bin/telegram_bot.py` with `.venv/bin/python`) or copy them anywhere and point them at the venv.\
 `telegram_bot.py` is stdlib-only; only `telegram_get.py` needs `telethon`.
 
+### Podman / container
+
+Build the image (tags `ghcr.io/fkzys/news_bot:<pkgver>` and `:latest`; override `IMAGE`/`PLATFORM` if needed):
+
+```bash
+make build
+```
+
+Quadlet units in [`quadlet/`](quadlet) run it under systemd in a single pod (`news_bot.pod`). Config lives in `/opt/news_bot/config/`, state in `/opt/news_bot/state/` (both outside `/etc`); the bot publishes `127.0.0.1:8787` and `telegram_get` reaches it on the pod's shared loopback at `http://127.0.0.1:8787/publish`.
+
+```bash
+sudo mkdir -p /opt/news_bot/config /opt/news_bot/state
+sudo install -m644 quadlet/news_bot.pod quadlet/1-news_bot.container quadlet/2-telegram_get@.container /etc/containers/systemd/
+sudo install -m644 quadlet/telegram_get-morning.timer quadlet/telegram_get-evening.timer /etc/systemd/system/
+sudo install -m600 etc/news_bot.conf /opt/news_bot/config/news_bot.conf
+sudo install -m600 etc/telegram_get.conf /opt/news_bot/config/telegram_get.conf
+```
+
+Fill in `/opt/news_bot/config/news_bot.conf` and `/opt/news_bot/config/telegram_get.conf` (bot token, API credentials, channels), then:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now 1-news_bot.service
+sudo systemctl enable --now telegram_get-morning.timer telegram_get-evening.timer
+```
+
+Container and Arch-package installs both bind `127.0.0.1:8787`, so use one or the other.
+
 ## Requirements
 
 - Python
-- [`telethon`](https://docs.telethon.dev) — version pinned in `systemd/system/telegram_get@.service`
+- [`telethon`](https://docs.telethon.dev) — version pinned in [`requirements.txt`](requirements.txt)
 - Telegram API credentials (`api_id`, `api_hash`) from <https://my.telegram.org>
 - A bot token from [@BotFather](https://t.me/BotFather)
 

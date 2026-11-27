@@ -8,7 +8,7 @@ The Arch package is a local package (`PKGBUILD`): `makepkg` builds from the chec
 - `news_bot.service` — `Type=simple` daemon, `Restart=on-failure`, no timer.
 - `telegram_get@.service` — `Type=oneshot` template; the instance is the window length in hours, passed as `--offset-hours %i`. It is not enabled on its own.
 - `telegram_get-morning.timer` (08:00 → `telegram_get@14.service`) and `telegram_get-evening.timer` (18:00 → `telegram_get@10.service`) drive it; both use `Persistent=false` and `AccuracySec=1s`, and are ordered after `news_bot.service`.
-- `telegram_get` runs from a private venv at `/var/lib/telegram_get/venv`; `ExecStartPre` creates it under `flock` and pip-installs the pinned `telethon==1.46.0`, reinstalling only if the venv is missing or has a different version, so the first matching run needs network.
+- `telegram_get` runs from a private venv at `/var/lib/telegram_get/venv`; `ExecStartPre` creates it under `flock` and pip-installs from `requirements.txt` (the pinned `telethon`), reinstalling only if the venv is missing or has a different version, so the first matching run needs network.
 - `news_bot.install` generates the shared `/publish` token on first install and keeps it identical in both config files; an existing token is preserved, so upgrades never rotate it.
 
 ### Changing the schedule
@@ -30,3 +30,18 @@ A timer's `OnCalendar` and its `Unit=telegram_get@<hours>.service` must agree: `
 `--llm-endpoint` and `--llm-model` are tried in order. `--llm-mode parallel` queries every candidate at once and takes the first answer; `fallback` goes one by\
 one. Rate-limited candidates (HTTP `429` only) are retried with exponential backoff (`--llm-retry-delay`, capped at 60 s) up to `--llm-retries` times (default `6`)\
 on the last candidate, and `--llm-priority` picks whether a non-rate-limit error moves to the next model or the next endpoint first.
+
+## Containers
+
+`Dockerfile` builds a single `python:3.14-alpine` image with both scripts and `telethon` from `requirements.txt`; `make build` tags it `ghcr.io/fkzys/news_bot:<pkgver>` and `:latest`.
+
+`quadlet/` holds the Podman deployment:
+
+- `news_bot.pod` — one pod for both containers; publishes `127.0.0.1:8787`.
+- `1-news_bot.container` — the daemon; keeps state in the `/opt/news_bot/state` volume (mounted at `/app/state`, chowned to the non-root `news_bot` user via `:U`).
+- `2-telegram_get@.container` — `Type=oneshot` template; the instance is the window length, passed as `--offset-hours %i`.
+- `telegram_get-{morning,evening}.timer` — same schedule as the native units; `Unit=2-telegram_get@<hours>.service`, the unit Quadlet generates from the `.container`.
+
+The container config lives in `/opt/news_bot/config/` (copied from `etc/` at install) and state in `/opt/news_bot/state/`, both outside `/etc`.\
+Because both containers run in the same pod, `telegram_get` reaches the bot on the shared loopback at `http://127.0.0.1:8787/publish`; the bot's `--listen-host 0.0.0.0` is the only container-specific flag.\
+Container and Arch-package installs both bind `127.0.0.1:8787`, so use one or the other.

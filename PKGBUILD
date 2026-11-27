@@ -21,6 +21,8 @@ package() {
         "$pkgdir/opt/news_bot/telegram_bot.py"
     install -Dm755 "$startdir/bin/telegram_get.py" \
         "$pkgdir/opt/telegram_get/telegram_get.py"
+    install -Dm644 "$startdir/requirements.txt" \
+        "$pkgdir/opt/telegram_get/requirements.txt"
 
     install -Dm644 "$startdir/systemd/system/news_bot.service" \
         "$pkgdir/usr/lib/systemd/system/news_bot.service"

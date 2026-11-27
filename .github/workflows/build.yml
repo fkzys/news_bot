@@ -1,0 +1,47 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'docker-entrypoint.sh'
+      - 'requirements.txt'
+      - 'bin/**'
+      - 'Makefile'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set image name
+        id: img
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/news_bot" >> "$GITHUB_OUTPUT"
+
+      - name: Read version
+        id: ver
+        run: |
+          version=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          [ -n "$version" ] || { echo "::error::pkgver not found in PKGBUILD"; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build
+        run: |
+          podman build --platform linux/amd64 \
+            -t "${{ steps.img.outputs.image }}:${{ steps.ver.outputs.version }}" \
+            -t "${{ steps.img.outputs.image }}:latest" .
+
+      - name: Push
+        run: |
+          podman push "${{ steps.img.outputs.image }}:${{ steps.ver.outputs.version }}"
+          podman push "${{ steps.img.outputs.image }}:latest"

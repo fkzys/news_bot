@@ -5,13 +5,7 @@
 Every flag has an environment-variable equivalent: `TELEGRAM_GET_*` for `telegram_get.py`, `TELEGRAM_BOT_*` for `telegram_bot.py`.\
 A flag on the command line overrides its environment variable. Boolean flags accept `1`, `true`, `yes` or `on`.
 
-Under systemd both binaries are configured through `EnvironmentFile`s (`/etc/telegram_get.conf` and `/etc/news_bot.conf`, mode 600), which hold the secrets.\
-`telegram_get.py` additionally reads:
-
-- `TELEGRAM_GET_BOT_URL` — publish endpoint of `telegram_bot.py`.
-- `TELEGRAM_GET_ARGS` — all non-secret flags as one line (systemd splits it on whitespace and honours quotes).
-- `TELEGRAM_GET_LLM_PROMPT` — the system prompt, on its own line because it is long and multi-word.
-
+Both binaries are configured through `EnvironmentFile`s that hold the secrets (mode 600): `/etc/telegram_get.conf` and `/etc/news_bot.conf` under systemd, `/opt/news_bot/config/` under Podman.\
 `--chat`, `--llm-endpoint` and `--llm-model` are repeatable; their environment variables take a comma-separated list, and flags added on the command line extend that list.
 
 ### telegram_get.py
