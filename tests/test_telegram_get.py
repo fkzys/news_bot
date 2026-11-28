@@ -985,6 +985,60 @@ def test_main_fallback_uses_env_key_and_captured_output(monkeypatch, capsys, wir
     assert wiring["delay"] == 5.0
 
 
+def test_main_reads_prompt_from_file(monkeypatch, capsys, wiring, tmp_path):
+    monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "K")
+    prompt_file = tmp_path / "prompt.txt"
+    prompt_file.write_text("line one\nline two\n", encoding="utf-8")
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a",
+            "--llm-prompt-file", str(prompt_file),
+            "--llm-endpoint", "http://a/v1", "--llm-model", "m",
+        ],
+    )
+
+    tg.main()
+
+    assert wiring["prompt"] == "line one\nline two\n"
+
+
+def test_main_inline_prompt_wins_over_file(monkeypatch, capsys, wiring, tmp_path):
+    monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "K")
+    prompt_file = tmp_path / "prompt.txt"
+    prompt_file.write_text("FROM FILE", encoding="utf-8")
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a",
+            "--llm-prompt", "INLINE",
+            "--llm-prompt-file", str(prompt_file),
+            "--llm-endpoint", "http://a/v1", "--llm-model", "m",
+        ],
+    )
+
+    tg.main()
+
+    assert wiring["prompt"] == "INLINE"
+
+
+def test_main_missing_prompt_file_errors(monkeypatch, capsys, tmp_path):
+    code = _run_main(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a",
+            "--llm-prompt-file", str(tmp_path / "nope.txt"),
+            "--llm-endpoint", "http://a/v1", "--llm-model", "m", "--llm-api-key", "k",
+        ],
+    )
+
+    assert code == 2
+    assert "llm-prompt-file" in capsys.readouterr().err
+
+
 def test_main_parallel_mode_calls_query_parallel(monkeypatch, capsys, wiring):
     _set_argv(
         monkeypatch,

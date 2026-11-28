@@ -39,9 +39,10 @@ on the last candidate, and `--llm-priority` picks whether a non-rate-limit error
 
 - `news_bot.pod` — one pod for both containers; publishes `127.0.0.1:8787`.
 - `1-news_bot.container` — the daemon; keeps state in the `/opt/news_bot/state` volume (mounted at `/app/state`, chowned to the non-root `news_bot` user via `:U`).
-- `2-telegram_get@.container` — `Type=oneshot` template; the instance is the window length, passed as `--offset-hours %i`.
+- `2-telegram_get@.container` — `Type=oneshot` template; Quadlet generates `2-telegram_get@.service`, so run one window with `systemctl start 2-telegram_get@<hours>.service` (the `.container` is the source, not a unit); the instance is the window length, passed as `--offset-hours %i`.
 - `telegram_get-{morning,evening}.timer` — same schedule as the native units; `Unit=2-telegram_get@<hours>.service`, the unit Quadlet generates from the `.container`.
 
 The container config lives in `/opt/news_bot/config/` (copied from `etc/` at install) and state in `/opt/news_bot/state/`, both outside `/etc`.\
+The config directory is mounted read-only at `/app/config`; a multi-line LLM prompt goes in `/opt/news_bot/config/telegram_get.prompt` (mode 0644, and the directory needs `o+x`; the container runs as uid 10001, so a 0600 root-owned file is unreadable) and `TELEGRAM_GET_LLM_PROMPT_FILE=/app/config/telegram_get.prompt` is set in the config file, not the quadlet.\
 Because both containers run in the same pod, `telegram_get` reaches the bot on the shared loopback at `http://127.0.0.1:8787/publish`; the bot's `--listen-host 0.0.0.0` is the only container-specific flag.\
 Container and Arch-package installs both bind `127.0.0.1:8787`, so use one or the other.

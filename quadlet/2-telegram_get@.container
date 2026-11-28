@@ -8,4 +8,5 @@ Image=ghcr.io/fkzys/news_bot:latest
 ContainerName=telegram_get_%i
 Pod=news_bot.pod
 EnvironmentFile=/opt/news_bot/config/telegram_get.conf
+Volume=/opt/news_bot/config:/app/config:ro,Z
 Exec=/app/telegram_get.py --offset-hours %i

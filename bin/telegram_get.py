@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import NamedTuple, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -201,6 +202,12 @@ Media-only messages (no text or caption) are skipped.
         default=env("TELEGRAM_GET_LLM_PROMPT"),
         help="System prompt; the script output is sent as the user message "
              "(env: TELEGRAM_GET_LLM_PROMPT)",
+    )
+    llm.add_argument(
+        "--llm-prompt-file", metavar="PATH",
+        default=env("TELEGRAM_GET_LLM_PROMPT_FILE"),
+        help="Read the system prompt from a file (multi-line, keeps formatting); "
+             "used when --llm-prompt is empty (env: TELEGRAM_GET_LLM_PROMPT_FILE)",
     )
     llm.add_argument(
         "--llm-mode", choices=("fallback", "parallel"),
@@ -666,6 +673,12 @@ def main() -> None:
             if chat.strip()
         ]
 
+    if not args.llm_prompt and args.llm_prompt_file:
+        try:
+            args.llm_prompt = Path(args.llm_prompt_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"cannot read --llm-prompt-file: {exc}")
+
     try:
         tz = ZoneInfo(args.tz)
     except ZoneInfoNotFoundError:
@@ -683,6 +696,7 @@ def main() -> None:
         or models
         or api_keys
         or args.llm_prompt
+        or args.llm_prompt_file
         or args.llm_mode
         or args.llm_priority
         or args.llm_retries is not None

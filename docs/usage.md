@@ -8,6 +8,8 @@ A flag on the command line overrides its environment variable. Boolean flags acc
 Both binaries are configured through `EnvironmentFile`s that hold the secrets (mode 600): `/etc/telegram_get.conf` and `/etc/news_bot.conf` under systemd, `/opt/news_bot/config/` under Podman.\
 `--chat`, `--llm-endpoint` and `--llm-model` are repeatable; their environment variables take a comma-separated list, and flags added on the command line extend that list.
 
+For a multi-line system prompt with formatting, put it in a file and point `--llm-prompt-file` / `TELEGRAM_GET_LLM_PROMPT_FILE` at it; the file is read verbatim and `--llm-prompt` wins when set.
+
 ### telegram_get.py
 
 | Flag | Env | Description |
@@ -24,6 +26,7 @@ Both binaries are configured through `EnvironmentFile`s that hold the secrets (m
 | `--llm-endpoint` | `TELEGRAM_GET_LLM_ENDPOINT` | Endpoint(s), comma-separated |
 | `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated |
 | `--llm-prompt` | `TELEGRAM_GET_LLM_PROMPT` | System prompt; the script output is the user message |
+| `--llm-prompt-file` | `TELEGRAM_GET_LLM_PROMPT_FILE` | Path to a prompt file (multi-line/formatting); used when `--llm-prompt` is empty |
 | `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token for the LLM endpoints |
 | `--llm-mode` | `TELEGRAM_GET_LLM_MODE` | `fallback` (default) or `parallel` |
 | `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint` |
