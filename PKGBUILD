@@ -1,7 +1,7 @@
 # Maintainer: fkzys <fkzys at proton dot me>
 
 pkgname=news_bot
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Telegram channel fetcher + LLM summariser and broadcast bot"
 arch=('any')
