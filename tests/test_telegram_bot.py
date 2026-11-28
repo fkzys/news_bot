@@ -519,6 +519,17 @@ def test_main_rejects_non_loopback_without_token(tmp_path, monkeypatch, capsys):
     assert "publish-token" in capsys.readouterr().err
 
 
+def test_main_rejects_non_socks_proxy(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["telegram_bot.py", "--socks-proxy", "http://127.0.0.1:1080"],
+    )
+    with pytest.raises(SystemExit):
+        botmod.main()
+    assert "socks5" in capsys.readouterr().err
+
+
 def test_send_survives_network_error(tmp_path, monkeypatch):
     monkeypatch.setattr(botmod.time, "sleep", lambda _seconds: None)
     api = FakeAPI()

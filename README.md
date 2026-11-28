@@ -83,7 +83,8 @@ Container and Arch-package installs both bind `127.0.0.1:8787`, so use one or th
 ## Requirements
 
 - Python
-- [`telethon`](https://docs.telethon.dev) — version pinned in [`requirements.txt`](requirements.txt)
+- [`telethon`](https://docs.telethon.dev)
+- [`python-socks`](https://github.com/romis2012/python-socks) — SOCKS5 support
 - Telegram API credentials (`api_id`, `api_hash`) from <https://my.telegram.org>
 - A bot token from [@BotFather](https://t.me/BotFather)
 

@@ -34,6 +34,13 @@ from telethon.errors import SessionPasswordNeededError
 from telethon.tl.custom import Message
 from telethon.tl.types import Channel, PeerChannel
 
+from proxy_support import (
+    PROXY_AVAILABLE,
+    parse_socks_proxy,
+    proxy_opener,
+    telethon_proxy,
+)
+
 
 def env(name: str, default: Optional[str] = None) -> Optional[str]:
     """Return an environment value, treating an empty string as unset."""
@@ -160,6 +167,12 @@ Media-only messages (no text or caption) are skipped.
         "--tz", default=env("TELEGRAM_GET_TZ", "UTC"),
         help="IANA timezone name for interpreting --start/--end (default: UTC; "
              "env: TELEGRAM_GET_TZ)",
+    )
+    parser.add_argument(
+        "--socks-proxy", metavar="URL",
+        default=env("TELEGRAM_GET_SOCKS_PROXY"),
+        help="Route Telethon and LLM HTTP through a SOCKS5 proxy, e.g. "
+             "socks5h://user:pass@127.0.0.1:1080 (env: TELEGRAM_GET_SOCKS_PROXY)",
     )
 
     rel = parser.add_argument_group("relative range")
@@ -303,8 +316,10 @@ def resolve_time_range(
     return start, end
 
 
-async def generate_session(api_id: int, api_hash: str) -> None:
-    client = TelegramClient(StringSession(), api_id, api_hash)
+async def generate_session(
+    api_id: int, api_hash: str, proxy: Optional[dict] = None
+) -> None:
+    client = TelegramClient(StringSession(), api_id, api_hash, proxy=proxy)
     await client.connect()
     try:
         phone = input("Phone number (e.g. +79991234567): ").strip()
@@ -612,11 +627,19 @@ async def async_main(
     end: Optional[datetime],
 ) -> None:
     if args.generate_session:
-        await generate_session(args.api_id, args.api_hash)
+        await generate_session(
+            args.api_id,
+            args.api_hash,
+            telethon_proxy(args.proxy) if getattr(args, "proxy", None) else None,
+        )
         return
 
+    tg_proxy = telethon_proxy(args.proxy) if getattr(args, "proxy", None) else None
     try:
-        client = TelegramClient(StringSession(args.session_string), args.api_id, args.api_hash)
+        client = TelegramClient(
+            StringSession(args.session_string), args.api_id, args.api_hash,
+            proxy=tg_proxy,
+        )
     except ValueError as exc:
         sys.exit(f"Invalid --session-string: {exc}")
 
@@ -678,6 +701,17 @@ def main() -> None:
             args.llm_prompt = Path(args.llm_prompt_file).read_text(encoding="utf-8")
         except OSError as exc:
             parser.error(f"cannot read --llm-prompt-file: {exc}")
+
+    proxy = None
+    if args.socks_proxy:
+        try:
+            proxy = parse_socks_proxy(args.socks_proxy)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if not PROXY_AVAILABLE:
+            parser.error("python-socks is not installed; cannot use --socks-proxy")
+        urllib.request.install_opener(proxy_opener(proxy))
+    args.proxy = proxy
 
     try:
         tz = ZoneInfo(args.tz)

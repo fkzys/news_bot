@@ -19,8 +19,12 @@ sha256sums=()
 package() {
     install -Dm755 "$startdir/bin/telegram_bot.py" \
         "$pkgdir/opt/news_bot/telegram_bot.py"
+    install -Dm644 "$startdir/bin/proxy_support.py" \
+        "$pkgdir/opt/news_bot/proxy_support.py"
     install -Dm755 "$startdir/bin/telegram_get.py" \
         "$pkgdir/opt/telegram_get/telegram_get.py"
+    install -Dm644 "$startdir/bin/proxy_support.py" \
+        "$pkgdir/opt/telegram_get/proxy_support.py"
     install -Dm644 "$startdir/requirements.txt" \
         "$pkgdir/opt/telegram_get/requirements.txt"
 

@@ -795,6 +795,15 @@ def test_main_requires_llm_endpoint_model_and_prompt(monkeypatch, capsys):
     assert "--llm-endpoint" in capsys.readouterr().err
 
 
+def test_main_rejects_non_socks_proxy(monkeypatch, capsys):
+    code = _run_main(
+        monkeypatch,
+        ["--api-id", "1", "--socks-proxy", "http://127.0.0.1:1080"],
+    )
+    assert code == 2
+    assert "socks5" in capsys.readouterr().err
+
+
 def test_main_rejects_llm_with_generate_session(monkeypatch, capsys):
     code = _run_main(
         monkeypatch,

@@ -25,3 +25,4 @@ jobs:
       - run: python -m pip install --no-cache-dir pytest -r requirements.txt
       - run: python -m pytest tests/test_telegram_bot.py -v
       - run: python -m pytest tests/test_telegram_get.py -v
+      - run: python -m pytest tests/test_proxy_support.py -v

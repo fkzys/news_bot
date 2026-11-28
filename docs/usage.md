@@ -10,6 +10,9 @@ Both binaries are configured through `EnvironmentFile`s that hold the secrets (m
 
 For a multi-line system prompt with formatting, put it in a file and point `--llm-prompt-file` / `TELEGRAM_GET_LLM_PROMPT_FILE` at it; the file is read verbatim and `--llm-prompt` wins when set.
 
+Both binaries accept `--socks-proxy` / `TELEGRAM_*_SOCKS_PROXY` for outbound traffic: on the fetch side it covers Telethon and the LLM HTTP calls, on the bot side the Bot API.\
+Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to resolve locally; loopback destinations always connect directly.
+
 ### telegram_get.py
 
 | Flag | Env | Description |
@@ -19,6 +22,7 @@ For a multi-line system prompt with formatting, put it in a file and point `--ll
 | `--session-string` | `TELEGRAM_GET_SESSION_STRING` | Telethon `StringSession` |
 | `--chat` | `TELEGRAM_GET_CHAT` | Channels (comma- or space-separated, repeatable) |
 | `--tz` | `TELEGRAM_GET_TZ` | Timezone for `--start`/`--end` (default `UTC`) |
+| `--socks-proxy` | `TELEGRAM_GET_SOCKS_PROXY` | SOCKS5 URL for Telethon and LLM HTTP (`socks5://` or `socks5h://`) |
 | `--start` / `--end` | `TELEGRAM_GET_START` / `TELEGRAM_GET_END` | Absolute range |
 | `--offset-days` … `--offset-seconds` | `TELEGRAM_GET_OFFSET_*` | Relative window (default `0`) |
 | `--human` / `--frame` | `TELEGRAM_GET_HUMAN` / `TELEGRAM_GET_FRAME` | Output style |
@@ -71,6 +75,7 @@ Removing or changing a line revokes the subscription on the next broadcast.
 | `--listen-port` | `TELEGRAM_BOT_LISTEN_PORT` | `8787` |
 | `--publish-token` | `TELEGRAM_BOT_PUBLISH_TOKEN` | — (generated at install) |
 | `--api-base` | `TELEGRAM_BOT_API_BASE` | `https://api.telegram.org` |
+| `--socks-proxy` | `TELEGRAM_BOT_SOCKS_PROXY` | SOCKS5 URL for the Bot API (`socks5://` or `socks5h://`) |
 | `--poll-timeout` | `TELEGRAM_BOT_POLL_TIMEOUT` | `25` |
 
 `--publish-token` guards `/publish`. The Arch package generates a random value on first install and writes the same one to `/etc/news_bot.conf` and `/etc/telegram_get.conf`, so nothing has to be copied; an upgrade keeps the existing value (see [notes](notes.md#publish-token)).\

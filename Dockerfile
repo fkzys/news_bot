@@ -16,7 +16,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
 
-COPY bin/telegram_bot.py bin/telegram_get.py ./
+COPY bin/telegram_bot.py bin/telegram_get.py bin/proxy_support.py ./
 COPY docker-entrypoint.sh ./
 COPY LICENSE ./
 RUN chmod 0755 telegram_bot.py telegram_get.py docker-entrypoint.sh

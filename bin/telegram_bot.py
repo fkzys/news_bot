@@ -39,6 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
+from proxy_support import PROXY_AVAILABLE, parse_socks_proxy, proxy_opener
+
 TELEGRAM_LIMIT = 4096
 MAX_PUBLISH_BYTES = 1 << 20
 DEFAULT_TOKENS_FILE = "~/.config/telegram_bot/tokens.txt"
@@ -574,6 +576,12 @@ publish:
              "env: TELEGRAM_BOT_API_BASE)",
     )
     parser.add_argument(
+        "--socks-proxy", metavar="URL",
+        default=env("TELEGRAM_BOT_SOCKS_PROXY"),
+        help="Route Bot API traffic through a SOCKS5 proxy, e.g. "
+             "socks5h://user:pass@127.0.0.1:1080 (env: TELEGRAM_BOT_SOCKS_PROXY)",
+    )
+    parser.add_argument(
         "--poll-timeout",
         type=float,
         default=env("TELEGRAM_BOT_POLL_TIMEOUT", 25),
@@ -585,6 +593,14 @@ publish:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.socks_proxy:
+        try:
+            proxy = parse_socks_proxy(args.socks_proxy)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if not PROXY_AVAILABLE:
+            parser.error("python-socks is not installed; cannot use --socks-proxy")
+        urllib.request.install_opener(proxy_opener(proxy))
     if not args.token:
         parser.error("--token (or TELEGRAM_BOT_TOKEN) is required")
     tokens_path = Path(args.tokens_file).expanduser()

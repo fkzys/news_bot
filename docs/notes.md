@@ -8,7 +8,7 @@ The Arch package is a local package (`PKGBUILD`): `makepkg` builds from the chec
 - `news_bot.service` — `Type=simple` daemon, `Restart=on-failure`, no timer.
 - `telegram_get@.service` — `Type=oneshot` template; the instance is the window length in hours, passed as `--offset-hours %i`. It is not enabled on its own.
 - `telegram_get-morning.timer` (08:00 → `telegram_get@14.service`) and `telegram_get-evening.timer` (18:00 → `telegram_get@10.service`) drive it; both use `Persistent=false` and `AccuracySec=1s`, and are ordered after `news_bot.service`.
-- `telegram_get` runs from a private venv at `/var/lib/telegram_get/venv`; `ExecStartPre` creates it under `flock` and pip-installs from `requirements.txt` (the pinned `telethon`), reinstalling only if the venv is missing or has a different version, so the first matching run needs network.
+- `telegram_get` runs from a private venv at `/var/lib/telegram_get/venv`; `ExecStartPre` creates it under `flock` and pip-installs from `requirements.txt` (the pinned `telethon` and `python-socks`), reinstalling only if the venv is missing or has a different version, so the first matching run needs network.
 - `news_bot.install` generates the shared `/publish` token on first install and keeps it identical in both config files; an existing token is preserved, so upgrades never rotate it.
 
 ### Changing the schedule
@@ -30,6 +30,12 @@ A timer's `OnCalendar` and its `Unit=telegram_get@<hours>.service` must agree: `
 `--llm-endpoint` and `--llm-model` are tried in order. `--llm-mode parallel` queries every candidate at once and takes the first answer; `fallback` goes one by\
 one. Rate-limited candidates (HTTP `429` only) are retried with exponential backoff (`--llm-retry-delay`, capped at 60 s) up to `--llm-retries` times (default `6`)\
 on the last candidate, and `--llm-priority` picks whether a non-rate-limit error moves to the next model or the next endpoint first.
+
+## SOCKS5 proxy
+
+Both binaries accept `--socks-proxy` / `TELEGRAM_GET_SOCKS_PROXY` / `TELEGRAM_BOT_SOCKS_PROXY` as `socks5[h]://[user:password@]host:port`. On the fetch side it wraps Telethon (through its `proxy=` hook) and the LLM HTTP calls; on the bot side it wraps the Bot API.\
+`socks5h://` resolves hostnames at the proxy, `socks5://` locally; loopback destinations (the `/publish` endpoint, local test servers) always bypass the proxy.\
+Backed by `python-socks`, pinned in `requirements.txt` and also used by Telethon itself.
 
 ## Containers
 
