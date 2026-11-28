@@ -28,12 +28,13 @@ Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to res
 | `--human` / `--frame` | `TELEGRAM_GET_HUMAN` / `TELEGRAM_GET_FRAME` | Output style |
 | `--generate-session` / `--list-channels` | `TELEGRAM_GET_GENERATE_SESSION` / `TELEGRAM_GET_LIST_CHANNELS` | One-shot modes |
 | `--llm-endpoint` | `TELEGRAM_GET_LLM_ENDPOINT` | Endpoint(s), comma-separated |
-| `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated |
+| `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated; one model is reused for all endpoints, otherwise the Nth model pairs with the Nth `--llm-endpoint` |
+| `--llm-all-models` | `TELEGRAM_GET_LLM_ALL_MODELS` | Try every model on every endpoint (Cartesian product) instead of pairing models with endpoints |
 | `--llm-prompt` | `TELEGRAM_GET_LLM_PROMPT` | System prompt; the script output is the user message |
 | `--llm-prompt-file` | `TELEGRAM_GET_LLM_PROMPT_FILE` | Path to a prompt file (multi-line/formatting); used when `--llm-prompt` is empty |
 | `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token(s); one key is reused for all endpoints, otherwise the Nth key pairs with the Nth `--llm-endpoint` |
 | `--llm-mode` | `TELEGRAM_GET_LLM_MODE` | `fallback` (default) or `parallel` |
-| `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint` |
+| `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint`; only used with `--llm-all-models` |
 | `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Rate-limit retries of the last candidate (default `6`, `0` disables) |
 | `--llm-retry-delay` | `TELEGRAM_GET_LLM_RETRY_DELAY` | Initial backoff in seconds, doubled each retry up to 60 (default `5`) |
 | `--llm-timeout` | `TELEGRAM_GET_LLM_TIMEOUT` | Per-request timeout in seconds (default `120`) |
@@ -41,6 +42,8 @@ Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to res
 | `--bot-publish-token` | `TELEGRAM_GET_BOT_PUBLISH_TOKEN` | `X-Publish-Token` for that endpoint |
 
 LLM keys bind to endpoints **by position**: with `--llm-endpoint A --llm-endpoint B`, pass `--llm-api-key kA --llm-api-key kB` (or `TELEGRAM_GET_LLM_KEY=kA,kB`) so `kA` is used for `A` and `kB` for `B`. A single key is reused for every endpoint; any other count is an error.
+
+Models bind the same way: `--llm-model mA --llm-model mB` (or `TELEGRAM_GET_LLM_MODEL=mA,mB`) sends `mA` to `A` and `mB` to `B`; a single model is reused for every endpoint. Pass `--llm-all-models` to try every model on every endpoint instead, in which case `--llm-priority` chooses whether errors move to the next model or the next endpoint first. To try several models on the same endpoint, repeat the endpoint with each model.
 
 Session and channel helpers:
 

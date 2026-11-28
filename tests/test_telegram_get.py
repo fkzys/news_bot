@@ -172,9 +172,36 @@ def test_chat_completions_url(endpoint, expected):
     assert tg.chat_completions_url(endpoint) == expected
 
 
-def test_model_priority_keeps_endpoint_then_model():
+def test_models_pair_with_endpoints():
     candidates = tg.build_candidates(
         ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "model"
+    )
+
+    assert [(c.endpoint, c.model) for c in candidates] == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m2"),
+    ]
+
+
+def test_single_model_is_reused_for_every_endpoint():
+    candidates = tg.build_candidates(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m"], "model"
+    )
+
+    assert [c.model for c in candidates] == ["m", "m"]
+
+
+def test_model_count_must_match_endpoints():
+    with pytest.raises(ValueError, match="once per --llm-endpoint"):
+        tg.build_candidates(
+            ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2", "m3"], "model"
+        )
+
+
+def test_model_priority_keeps_endpoint_then_model():
+    candidates = tg.build_candidates(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "model",
+        all_models=True,
     )
 
     assert [(c.endpoint, c.model) for c in candidates] == [
@@ -187,7 +214,8 @@ def test_model_priority_keeps_endpoint_then_model():
 
 def test_endpoint_priority_keeps_model_then_endpoint():
     candidates = tg.build_candidates(
-        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "endpoint"
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "endpoint",
+        all_models=True,
     )
 
     assert [(c.endpoint, c.model) for c in candidates] == [
@@ -712,6 +740,7 @@ def test_parser_reads_option_env(monkeypatch):
     monkeypatch.setenv("TELEGRAM_GET_LLM_MODEL", "m1,m2")
     monkeypatch.setenv("TELEGRAM_GET_LLM_PROMPT", "Summarise")
     monkeypatch.setenv("TELEGRAM_GET_LLM_MODE", "parallel")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_ALL_MODELS", "1")
     monkeypatch.setenv("TELEGRAM_GET_LLM_RETRIES", "2")
     monkeypatch.setenv("TELEGRAM_GET_LLM_TIMEOUT", "7")
     monkeypatch.setenv("TELEGRAM_GET_BOT_URL", "http://bot/publish")
@@ -729,6 +758,7 @@ def test_parser_reads_option_env(monkeypatch):
     assert args.llm_model == ["m1", "m2"]
     assert args.llm_prompt == "Summarise"
     assert args.llm_mode == "parallel"
+    assert args.llm_all_models is True
     assert args.llm_retries == 2
     assert args.llm_timeout == 7.0
     assert args.bot_url == "http://bot/publish"
@@ -1140,6 +1170,7 @@ def test_main_forwards_priority_and_retry_options(monkeypatch, capsys, wiring):
             "m1",
             "--llm-model",
             "m2",
+            "--llm-all-models",
             "--llm-api-key",
             "k",
             "--llm-priority",
@@ -1196,6 +1227,41 @@ def test_main_pairs_per_endpoint_keys(monkeypatch, capsys, wiring):
     tg.main()
 
     assert [c.api_key for c in wiring["candidates"]] == ["k1", "k2"]
+
+
+def test_main_pairs_per_endpoint_models(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id",
+            "1",
+            "--api-hash",
+            "h",
+            "--session-string",
+            "s",
+            "--chat",
+            "@a",
+            "--llm-prompt",
+            "P",
+            "--llm-endpoint",
+            "http://a/v1",
+            "--llm-endpoint",
+            "http://b/v1",
+            "--llm-model",
+            "m1",
+            "--llm-model",
+            "m2",
+            "--llm-api-key",
+            "k",
+        ],
+    )
+
+    tg.main()
+
+    assert [(c.endpoint, c.model) for c in wiring["candidates"]] == [
+        ("http://a/v1/chat/completions", "m1"),
+        ("http://b/v1/chat/completions", "m2"),
+    ]
 
 
 def test_main_splits_chat_values(monkeypatch, capsys, wiring):

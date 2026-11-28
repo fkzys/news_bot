@@ -110,7 +110,8 @@ Examples:
 
 LLM keys come from TELEGRAM_GET_LLM_KEY (comma-separated); --llm-api-key flags
 are appended to that list. One key is reused for all endpoints, otherwise the
-Nth key pairs with the Nth --llm-endpoint.
+Nth key pairs with the Nth --llm-endpoint. Models pair the same way; pass
+--llm-all-models to try every model on every endpoint instead.
 
 Media-only messages (no text or caption) are skipped.
 """,
@@ -211,7 +212,14 @@ Media-only messages (no text or caption) are skipped.
     llm.add_argument(
         "--llm-model", action="append", metavar="MODEL",
         default=env_list("TELEGRAM_GET_LLM_MODEL"),
-        help="Model name; repeatable, tried in order (env: TELEGRAM_GET_LLM_MODEL)",
+        help="Model name; one model for all endpoints or one per --llm-endpoint, "
+             "paired in order (env: TELEGRAM_GET_LLM_MODEL, comma-separated)",
+    )
+    llm.add_argument(
+        "--llm-all-models", action="store_true",
+        default=env_flag("TELEGRAM_GET_LLM_ALL_MODELS"),
+        help="Try every model on every endpoint instead of pairing models "
+             "with endpoints by position (env: TELEGRAM_GET_LLM_ALL_MODELS)",
     )
     llm.add_argument(
         "--llm-prompt",
@@ -235,8 +243,8 @@ Media-only messages (no text or caption) are skipped.
     llm.add_argument(
         "--llm-priority", choices=("model", "endpoint"),
         default=env("TELEGRAM_GET_LLM_PRIORITY"),
-        help="What to switch first on non-rate-limit errors (default: model; "
-             "env: TELEGRAM_GET_LLM_PRIORITY)",
+        help="With --llm-all-models, what to switch first on non-rate-limit "
+             "errors (default: model; env: TELEGRAM_GET_LLM_PRIORITY)",
     )
     llm.add_argument(
         "--llm-retries", type=int, metavar="N",
@@ -440,21 +448,31 @@ def build_candidates(
     api_keys: list[str],
     models: list[str],
     priority: str,
+    all_models: bool = False,
 ) -> list[Candidate]:
     if len(api_keys) == 1:
         api_keys = api_keys * len(endpoints)
     if len(api_keys) != len(endpoints):
         raise ValueError("--llm-api-key must be given once or once per --llm-endpoint")
-    if priority == "endpoint":
+    if all_models:
+        if priority == "endpoint":
+            return [
+                Candidate(chat_completions_url(endpoint), api_key, model)
+                for model in models
+                for endpoint, api_key in zip(endpoints, api_keys)
+            ]
         return [
             Candidate(chat_completions_url(endpoint), api_key, model)
-            for model in models
             for endpoint, api_key in zip(endpoints, api_keys)
+            for model in models
         ]
+    if len(models) == 1:
+        models = models * len(endpoints)
+    if len(models) != len(endpoints):
+        raise ValueError("--llm-model must be given once or once per --llm-endpoint")
     return [
         Candidate(chat_completions_url(endpoint), api_key, model)
-        for endpoint, api_key in zip(endpoints, api_keys)
-        for model in models
+        for endpoint, api_key, model in zip(endpoints, api_keys, models)
     ]
 
 
@@ -736,6 +754,7 @@ def main() -> None:
         or args.llm_prompt_file
         or args.llm_mode
         or args.llm_priority
+        or args.llm_all_models
         or args.llm_retries is not None
         or args.llm_retry_delay is not None
         or args.llm_timeout is not None
@@ -761,7 +780,9 @@ def main() -> None:
         if args.llm_timeout is not None and args.llm_timeout <= 0:
             parser.error("--llm-timeout must be > 0")
         try:
-            candidates = build_candidates(endpoints, api_keys, models, priority)
+            candidates = build_candidates(
+                endpoints, api_keys, models, priority, args.llm_all_models
+            )
         except ValueError as exc:
             parser.error(str(exc))
 
