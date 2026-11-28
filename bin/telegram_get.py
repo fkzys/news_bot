@@ -108,7 +108,9 @@ Examples:
   %(prog)s ... --chat @ch --llm-mode parallel --llm-prompt "Summarise the news" \\
       --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini
 
-LLM keys are read from TELEGRAM_GET_LLM_KEY unless --llm-api-key is given.
+LLM keys come from TELEGRAM_GET_LLM_KEY (comma-separated); --llm-api-key flags
+are appended to that list. One key is reused for all endpoints, otherwise the
+Nth key pairs with the Nth --llm-endpoint.
 
 Media-only messages (no text or caption) are skipped.
 """,
@@ -202,8 +204,9 @@ Media-only messages (no text or caption) are skipped.
     )
     llm.add_argument(
         "--llm-api-key", action="append", metavar="KEY",
-        help="Bearer token; give once for all endpoints or once per endpoint "
-             "(env: TELEGRAM_GET_LLM_KEY)",
+        default=env_list("TELEGRAM_GET_LLM_KEY"),
+        help="Bearer token; one key for all endpoints or one per --llm-endpoint, "
+             "paired in order (env: TELEGRAM_GET_LLM_KEY, comma-separated)",
     )
     llm.add_argument(
         "--llm-model", action="append", metavar="MODEL",
@@ -749,10 +752,6 @@ def main() -> None:
             parser.error(
                 "--llm-endpoint, --llm-model and --llm-prompt are required for LLM mode"
             )
-        if not api_keys:
-            env_key = os.environ.get("TELEGRAM_GET_LLM_KEY")
-            if env_key:
-                api_keys = [env_key]
         if not api_keys:
             parser.error("--llm-api-key (or TELEGRAM_GET_LLM_KEY) is required for LLM mode")
         if args.llm_retries is not None and args.llm_retries < 0:

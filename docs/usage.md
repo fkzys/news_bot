@@ -6,7 +6,7 @@ Every flag has an environment-variable equivalent: `TELEGRAM_GET_*` for `telegra
 A flag on the command line overrides its environment variable. Boolean flags accept `1`, `true`, `yes` or `on`.
 
 Both binaries are configured through `EnvironmentFile`s that hold the secrets (mode 600): `/etc/telegram_get.conf` and `/etc/news_bot.conf` under systemd, `/opt/news_bot/config/` under Podman.\
-`--chat`, `--llm-endpoint` and `--llm-model` are repeatable; their environment variables take a comma-separated list, and flags added on the command line extend that list.
+`--chat`, `--llm-endpoint`, `--llm-model` and `--llm-api-key` are repeatable; their environment variables take a comma-separated list, and flags added on the command line extend that list.
 
 For a multi-line system prompt with formatting, put it in a file and point `--llm-prompt-file` / `TELEGRAM_GET_LLM_PROMPT_FILE` at it; the file is read verbatim and `--llm-prompt` wins when set.
 
@@ -31,7 +31,7 @@ Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to res
 | `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated |
 | `--llm-prompt` | `TELEGRAM_GET_LLM_PROMPT` | System prompt; the script output is the user message |
 | `--llm-prompt-file` | `TELEGRAM_GET_LLM_PROMPT_FILE` | Path to a prompt file (multi-line/formatting); used when `--llm-prompt` is empty |
-| `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token for the LLM endpoints |
+| `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token(s); one key is reused for all endpoints, otherwise the Nth key pairs with the Nth `--llm-endpoint` |
 | `--llm-mode` | `TELEGRAM_GET_LLM_MODE` | `fallback` (default) or `parallel` |
 | `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint` |
 | `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Rate-limit retries of the last candidate (default `6`, `0` disables) |
@@ -39,6 +39,8 @@ Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to res
 | `--llm-timeout` | `TELEGRAM_GET_LLM_TIMEOUT` | Per-request timeout in seconds (default `120`) |
 | `--bot-url` | `TELEGRAM_GET_BOT_URL` | Publish endpoint of `telegram_bot.py` |
 | `--bot-publish-token` | `TELEGRAM_GET_BOT_PUBLISH_TOKEN` | `X-Publish-Token` for that endpoint |
+
+LLM keys bind to endpoints **by position**: with `--llm-endpoint A --llm-endpoint B`, pass `--llm-api-key kA --llm-api-key kB` (or `TELEGRAM_GET_LLM_KEY=kA,kB`) so `kA` is used for `A` and `kB` for `B`. A single key is reused for every endpoint; any other count is an error.
 
 Session and channel helpers:
 

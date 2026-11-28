@@ -67,7 +67,7 @@ sudo install -m600 etc/news_bot.conf /opt/news_bot/config/news_bot.conf
 sudo install -m600 etc/telegram_get.conf /opt/news_bot/config/telegram_get.conf
 ```
 
-Fill in `/opt/news_bot/config/news_bot.conf` and `/opt/news_bot/config/telegram_get.conf` (bot token, API credentials, channels).\
+Fill in `/opt/news_bot/config/news_bot.conf` and `/opt/news_bot/config/telegram_get.conf` (bot token, API credentials, channels; `TELEGRAM_GET_LLM_KEY` takes one key for all LLM endpoints or a comma-separated key per endpoint).\
 For a multi-line LLM prompt, install it 0644 (`sudo install -m644 prompt.md /opt/news_bot/config/telegram_get.prompt`; the container runs as uid 10001, so a 0600 root-owned file is unreadable) and set `TELEGRAM_GET_LLM_PROMPT_FILE=/app/config/telegram_get.prompt` in `telegram_get.conf`, then:
 
 ```bash

@@ -29,7 +29,9 @@ A timer's `OnCalendar` and its `Unit=telegram_get@<hours>.service` must agree: `
 
 `--llm-endpoint` and `--llm-model` are tried in order. `--llm-mode parallel` queries every candidate at once and takes the first answer; `fallback` goes one by\
 one. Rate-limited candidates (HTTP `429` only) are retried with exponential backoff (`--llm-retry-delay`, capped at 60 s) up to `--llm-retries` times (default `6`)\
-on the last candidate, and `--llm-priority` picks whether a non-rate-limit error moves to the next model or the next endpoint first.
+on the last candidate, and `--llm-priority` picks whether a non-rate-limit error moves to the next model or the next endpoint first.\
+
+`--llm-api-key` / `TELEGRAM_GET_LLM_KEY` binds to endpoints by position: one key is reused for every endpoint, otherwise the Nth key pairs with the Nth `--llm-endpoint` (same order). Any other count is rejected.
 
 ## SOCKS5 proxy
 

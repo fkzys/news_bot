@@ -994,6 +994,45 @@ def test_main_fallback_uses_env_key_and_captured_output(monkeypatch, capsys, wir
     assert wiring["delay"] == 5.0
 
 
+def test_main_env_llm_keys_pair_with_endpoints(monkeypatch, capsys, wiring):
+    monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "k1,k2")
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a",
+            "--llm-prompt", "P",
+            "--llm-endpoint", "http://a/v1",
+            "--llm-endpoint", "http://b/v1",
+            "--llm-model", "m",
+        ],
+    )
+
+    tg.main()
+
+    assert [c.api_key for c in wiring["candidates"]] == ["k1", "k2"]
+
+
+def test_main_cli_llm_key_extends_env_key(monkeypatch, capsys, wiring):
+    monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "k1")
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a",
+            "--llm-prompt", "P",
+            "--llm-endpoint", "http://a/v1",
+            "--llm-endpoint", "http://b/v1",
+            "--llm-model", "m",
+            "--llm-api-key", "k2",
+        ],
+    )
+
+    tg.main()
+
+    assert [c.api_key for c in wiring["candidates"]] == ["k1", "k2"]
+
+
 def test_main_reads_prompt_from_file(monkeypatch, capsys, wiring, tmp_path):
     monkeypatch.setenv("TELEGRAM_GET_LLM_KEY", "K")
     prompt_file = tmp_path / "prompt.txt"
