@@ -42,6 +42,8 @@ pacman -Rns news_bot
 
 ### Other distributions
 
+You can install systemd files yourself or just run code with venv:
+
 ```bash
 git clone https://github.com/fkzys/news_bot.git
 cd news_bot
