@@ -82,6 +82,9 @@ Removing or changing a line revokes the subscription on the next broadcast.
 | `--api-base` | `TELEGRAM_BOT_API_BASE` | `https://api.telegram.org` |
 | `--socks-proxy` | `TELEGRAM_BOT_SOCKS_PROXY` | SOCKS5 URL for the Bot API (`socks5://` or `socks5h://`) |
 | `--poll-timeout` | `TELEGRAM_BOT_POLL_TIMEOUT` | `25` |
+| `--language` | `TELEGRAM_BOT_LANGUAGE` | `en` (`en` or `ru`) |
+
+`--language` localises only the bot's own prompts and confirmations; the summary text is whatever the LLM returns for `--llm-prompt` on the fetch side, so set that prompt in the target language.
 
 `--publish-token` guards `/publish`. The Arch package generates a random value on first install and writes the same one to `/etc/news_bot.conf` and `/etc/telegram_get.conf`, so nothing has to be copied; an upgrade keeps the existing value (see [notes](notes.md#publish-token)).\
 Without a token the endpoint still runs on loopback, but a non-loopback `--listen-host` is rejected. To rotate, set a new value in both files and restart both units.

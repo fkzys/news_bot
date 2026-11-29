@@ -25,6 +25,10 @@ A timer's `OnCalendar` and its `Unit=telegram_get@<hours>.service` must agree: `
 - Authorised chats: `/var/lib/news_bot/authorized.json`, keyed by token hash.
 - There is no database: the publish outbox is an in-memory `queue.Queue`, so a message queued just before a restart is lost — intentional.
 
+## Language
+
+`telegram_bot.py` localises its own messages with `--language` / `TELEGRAM_BOT_LANGUAGE` (`en` or `ru`, default `en`). The summary language is not set here: it comes from the LLM prompt on the fetch side (`--llm-prompt` / `TELEGRAM_GET_LLM_PROMPT`).
+
 ## LLM candidates
 
 `--llm-endpoint` and `--llm-model` pair by position: one model is reused for every endpoint, otherwise the Nth model goes with the Nth endpoint. `--llm-all-models` switches to the Cartesian product, where `--llm-priority` picks whether a non-rate-limit error moves to the next model or the next endpoint first. `--llm-mode parallel` queries every candidate at once and takes the first answer; `fallback` goes one by\

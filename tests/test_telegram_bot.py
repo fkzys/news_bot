@@ -65,10 +65,12 @@ class FakeAPI:
         ]
 
 
-def make_bot(tmp_path, api, tokens="1:secret\n", state=None):
+def make_bot(tmp_path, api, tokens="1:secret\n", state=None, language="en"):
     path = tmp_path / "tokens.txt"
     path.write_text(tokens)
-    return botmod.Bot(api, path, poll_timeout=0.1, state_path=state)
+    return botmod.Bot(
+        api, path, poll_timeout=0.1, state_path=state, language=language
+    )
 
 
 def update(chat_id, text):
@@ -133,7 +135,20 @@ def test_start_asks_for_token(tmp_path):
     bot = make_bot(tmp_path, api)
     bot.handle_update(update(1, "/start"))
     assert 1 in bot.pending
+    assert api.sent()[-1]["text"] == "Token?"
+
+
+def test_russian_language_switches_messages(tmp_path):
+    api = FakeAPI()
+    bot = make_bot(tmp_path, api, language="ru")
+    bot.handle_update(update(1, "/start"))
     assert api.sent()[-1]["text"] == "Токен?"
+    bot.handle_update(update(1, "secret"))
+    assert api.sent()[-1]["text"] == "Токен принят. Подписка активна."
+    bot.handle_update(update(1, "/stop"))
+    assert api.sent()[-1]["text"] == "Подписка отключена."
+    bot.handle_update(update(1, "hello"))
+    assert api.sent()[-1]["text"] == "Отправьте /start"
 
 
 def test_invalid_token_repeats_forever(tmp_path):
@@ -142,7 +157,7 @@ def test_invalid_token_repeats_forever(tmp_path):
     bot.handle_update(update(1, "/start"))
     for _ in range(3):
         bot.handle_update(update(1, "wrong"))
-    assert [call["text"] for call in api.sent()].count("Токен?") == 4
+    assert [call["text"] for call in api.sent()].count("Token?") == 4
     assert 1 in bot.pending
     assert not bot.authorized
 
@@ -154,7 +169,7 @@ def test_valid_token_subscribes(tmp_path):
     bot.handle_update(update(1, "secret"))
     assert bot.authorized == {1: "secret"}
     assert 1 not in bot.pending
-    assert api.sent()[-1]["text"] == "Токен принят. Подписка активна."
+    assert api.sent()[-1]["text"] == "Token accepted. Subscription active."
 
 
 def test_shared_token_authorizes_any_chat(tmp_path):
@@ -256,7 +271,7 @@ def test_unauthenticated_text_prompts_start(tmp_path):
     api = FakeAPI()
     bot = make_bot(tmp_path, api)
     bot.handle_update(update(1, "hello"))
-    assert api.sent()[-1]["text"] == "Отправьте /start"
+    assert api.sent()[-1]["text"] == "Send /start"
 
 
 def test_broadcast_delivers_to_all_authorized(tmp_path):
@@ -351,7 +366,7 @@ def test_handle_update_survives_bad_token_file(tmp_path):
     bot = botmod.Bot(api, path, poll_timeout=0.1)
     bot.handle_update(update(1, "/start"))
     bot.handle_update(update(1, "secret"))
-    assert api.sent()[-1]["text"] == "Токен?"
+    assert api.sent()[-1]["text"] == "Token?"
 
 
 @pytest.fixture
@@ -460,6 +475,7 @@ def test_parser_defaults():
     assert args.listen_port == 8787
     assert args.api_base == "https://api.telegram.org"
     assert args.poll_timeout == 25
+    assert args.language == "en"
 
 
 def test_parser_reads_env(monkeypatch):
@@ -471,6 +487,7 @@ def test_parser_reads_env(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_PUBLISH_TOKEN", "PUB")
     monkeypatch.setenv("TELEGRAM_BOT_API_BASE", "http://localhost")
     monkeypatch.setenv("TELEGRAM_BOT_POLL_TIMEOUT", "5")
+    monkeypatch.setenv("TELEGRAM_BOT_LANGUAGE", "ru")
 
     args = botmod.build_parser().parse_args([])
 
@@ -482,6 +499,7 @@ def test_parser_reads_env(monkeypatch):
     assert args.publish_token == "PUB"
     assert args.api_base == "http://localhost"
     assert args.poll_timeout == 5.0
+    assert args.language == "ru"
 
 
 def test_is_loopback():

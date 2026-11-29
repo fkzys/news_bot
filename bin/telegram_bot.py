@@ -54,6 +54,22 @@ GONE_MARKERS = (
     "user is deactivated",
     "peer_id_invalid",
 )
+LANGUAGES = ("en", "ru")
+DEFAULT_LANGUAGE = "en"
+MESSAGES = {
+    "en": {
+        "ask_token": "Token?",
+        "token_accepted": "Token accepted. Subscription active.",
+        "subscription_disabled": "Subscription disabled.",
+        "send_start": "Send /start",
+    },
+    "ru": {
+        "ask_token": "Токен?",
+        "token_accepted": "Токен принят. Подписка активна.",
+        "subscription_disabled": "Подписка отключена.",
+        "send_start": "Отправьте /start",
+    },
+}
 
 
 def env(name: str, default: Optional[str] = None) -> Optional[str]:
@@ -212,11 +228,14 @@ class Bot:
         tokens_path: Path,
         poll_timeout: float,
         state_path: Optional[Path] = None,
+        language: str = DEFAULT_LANGUAGE,
     ) -> None:
         self.api = api
         self.tokens_path = tokens_path
         self.poll_timeout = poll_timeout
         self.state_path = state_path
+        self.language = language
+        self.messages = MESSAGES[language]
         self._lock = threading.RLock()
         self.authorized: Dict[int, str] = {}
         self.pending: Set[int] = set()
@@ -340,7 +359,7 @@ class Bot:
                 was_authorized = self.authorized.pop(chat_id, None) is not None
             if was_authorized:
                 self._save_state()
-            self.send(chat_id, "Токен?")
+            self.send(chat_id, self.messages["ask_token"])
             return
         if chat_id in self.pending:
             if self.check_token(chat_id, text):
@@ -348,19 +367,19 @@ class Bot:
                     self.authorized[chat_id] = text
                     self.pending.discard(chat_id)
                 self._save_state()
-                self.send(chat_id, "Токен принят. Подписка активна.")
+                self.send(chat_id, self.messages["token_accepted"])
             else:
                 log(f"invalid token from chat {chat_id}")
-                self.send(chat_id, "Токен?")
+                self.send(chat_id, self.messages["ask_token"])
             return
         if chat_id in self.authorized:
             if text.startswith("/stop"):
                 with self._lock:
                     self.authorized.pop(chat_id, None)
                 self._save_state()
-                self.send(chat_id, "Подписка отключена.")
+                self.send(chat_id, self.messages["subscription_disabled"])
             return
-        self.send(chat_id, "Отправьте /start")
+        self.send(chat_id, self.messages["send_start"])
 
     def run(self, stop: threading.Event) -> None:
         offset: Optional[int] = None
@@ -587,12 +606,21 @@ publish:
         default=env("TELEGRAM_BOT_POLL_TIMEOUT", 25),
         help="Long-poll timeout in seconds (default: 25; env: TELEGRAM_BOT_POLL_TIMEOUT)",
     )
+    parser.add_argument(
+        "--language",
+        choices=LANGUAGES,
+        default=env("TELEGRAM_BOT_LANGUAGE", DEFAULT_LANGUAGE),
+        help=f"Language of the bot's own messages, one of {', '.join(LANGUAGES)} "
+             f"(default: {DEFAULT_LANGUAGE}; env: TELEGRAM_BOT_LANGUAGE)",
+    )
     return parser
 
 
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.language not in MESSAGES:
+        parser.error(f"unsupported language: {args.language}")
     if args.socks_proxy:
         try:
             proxy = parse_socks_proxy(args.socks_proxy)
@@ -623,7 +651,8 @@ def main() -> None:
         sys.exit(f"getMe failed: {exc}")
     log(f"bot @{(me or {}).get('username', '?')} ready")
 
-    bot = Bot(api, tokens_path, args.poll_timeout, Path(args.state_file).expanduser())
+    bot = Bot(api, tokens_path, args.poll_timeout, Path(args.state_file).expanduser(),
+              language=args.language)
     server = ThreadingHTTPServer((args.listen_host, args.listen_port), PublishHandler)
     server.daemon_threads = True
     server.bot = bot
