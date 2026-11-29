@@ -12,7 +12,6 @@ Fetch messages from Telegram channels, optionally summarise them with an LLM, an
 
 - **[usage](docs/usage.md)** — flags, environment variables and examples.
 - **[notes](docs/notes.md)** — how the package is wired: users, units, timer, state.
-- **[tests](tests/README.md)** — the pytest suites.
 
 ## Install
 
@@ -59,7 +58,9 @@ Run the scripts from the checkout (`bin/telegram_get.py`, `bin/telegram_bot.py` 
 <details>
 <summary>quadlets rootless</summary>
 
-Rootless Podman runs the pod in your own systemd user manager. The pod and containers live in [`quadlet/rootless/`](quadlet/rootless) and the shared timers in [`quadlet/`](quadlet); the paths resolve through the `%h` specifier and the pod maps your user to the image's uid 10001 (`UserNS=keep-id`), so the state mount stays writable.
+Rootless Podman runs the pod in your own systemd user manager.\
+The pod and containers live in [`quadlet/rootless/`](quadlet/rootless) and the shared timers in [`quadlet/`](quadlet);\
+the paths resolve through the `%h` specifier and the pod maps your user to the image's uid 10001 (`UserNS=keep-id`), so the state mount stays writable.
 
 ```bash
 install -d -m 700 ~/.config/news_bot ~/.local/state/news_bot
@@ -70,7 +71,7 @@ install -m 644 quadlet/rootless/news_bot.pod quadlet/rootless/1-news_bot.contain
 install -m 644 quadlet/telegram_get-morning.timer quadlet/telegram_get-evening.timer ~/.config/systemd/user/
 ```
 
-Fill in `~/.config/news_bot/news_bot.conf` and `~/.config/news_bot/telegram_get.conf` (bot token, API credentials, channels; see [usage](docs/usage.md#configuration)), then start the pod and timers:
+Fill in `~/.config/news_bot/news_bot.conf` and `~/.config/news_bot/telegram_get.conf`, bot token, API credentials, channels; see [usage](docs/usage.md#configuration)), then start the pod and timers:
 
 ```bash
 systemctl --user daemon-reload
@@ -87,8 +88,8 @@ To keep the user manager running without an active login (so the pod starts at b
 <details>
 <summary>quadlets rootful</summary>
 
-The pod and containers in [`quadlet/rootful/`](quadlet/rootful) (shared timers in [`quadlet/`](quadlet)) run the published image (`ghcr.io/fkzys/news_bot:latest`, built in CI) under systemd in a single pod (`news_bot.pod`).\
-Config lives in `/opt/news_bot/config/`, state in `/opt/news_bot/state/` (both outside `/etc`); the bot publishes `127.0.0.1:8787` and `telegram_get` reaches it on the pod's shared loopback at `http://127.0.0.1:8787/publish`.
+The pod and containers in [`quadlet/rootful/`](quadlet/rootful) run the published image `ghcr.io/fkzys/news_bot:latest` under systemd in a single pod `news_bot.pod`.\
+Config lives in `/opt/news_bot/config/`, state in `/opt/news_bot/state/`; the bot publishes `127.0.0.1:8787` and `telegram_get` reaches it on the pod's shared loopback at `http://127.0.0.1:8787/publish`.
 
 ```bash
 sudo install -d -m755 /opt/news_bot/config /opt/news_bot/state
@@ -98,10 +99,16 @@ sudo install -m600 etc/news_bot.conf /opt/news_bot/config/news_bot.conf
 sudo install -m600 etc/telegram_get.conf /opt/news_bot/config/telegram_get.conf
 ```
 
-Fill in `/opt/news_bot/config/news_bot.conf` and `/opt/news_bot/config/telegram_get.conf`\
-(bot token, API credentials, channels; `TELEGRAM_GET_LLM_KEY` and `TELEGRAM_GET_LLM_MODEL` take one value for all LLM endpoints or a comma-separated value per endpoint and `TELEGRAM_GET_LLM_ALL_MODELS=1` restores the Cartesian product).\
+Fill in `/opt/news_bot/config/news_bot.conf` and `/opt/news_bot/config/telegram_get.conf`;\
+bot token, API credentials, channels; `TELEGRAM_GET_LLM_KEY` and `TELEGRAM_GET_LLM_MODEL` take one value for all LLM endpoints or a comma-separated value per endpoint.\
+`TELEGRAM_GET_LLM_ALL_MODELS=1` restores the Cartesian product.
 
-For a multi-line LLM prompt, install it 0644 (`sudo install -m644 prompt.md /opt/news_bot/config/telegram_get.prompt`; the container runs as uid 10001 so a 0600 root-owned file is unreadable) and set `TELEGRAM_GET_LLM_PROMPT_FILE=/app/config/telegram_get.prompt` in `telegram_get.conf`, then:
+For a multi-line LLM prompt, install it 0644:
+```bash
+sudo install -m644 prompt.md /opt/news_bot/config/telegram_get.prompt`
+```
+
+Then set `TELEGRAM_GET_LLM_PROMPT_FILE=/app/config/telegram_get.prompt` in `telegram_get.conf` and after this:
 
 ```bash
 sudo systemctl daemon-reload
