@@ -1,0 +1,9 @@
+[Pod]
+PodName=news_bot-pod
+PublishPort=127.0.0.1:8787:8787
+StopTimeout=60
+ExitPolicy=continue
+
+[Service]
+TimeoutStopSec=90
+Restart=no

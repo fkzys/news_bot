@@ -1,0 +1,10 @@
+[Pod]
+PodName=news_bot-pod
+PublishPort=127.0.0.1:8787:8787
+UserNS=keep-id:uid=10001,gid=10001
+StopTimeout=60
+ExitPolicy=continue
+
+[Service]
+TimeoutStopSec=90
+Restart=no
