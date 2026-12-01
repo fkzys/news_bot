@@ -13,6 +13,8 @@ For a multi-line system prompt with formatting, put it in a file and point `--ll
 Both binaries accept `--socks-proxy` / `TELEGRAM_*_SOCKS_PROXY` for outbound traffic: on the fetch side it covers Telethon and the LLM HTTP calls, on the bot side the Bot API.\
 Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to resolve locally; loopback destinations always connect directly.
 
+In a rootless Podman pod, a SOCKS proxy listening on the host's loopback is not reachable at `127.0.0.1`: add `Network=pasta:--map-host-loopback,169.254.1.3` to the rootless pod and use `169.254.1.3:<port>` in the proxy URL.
+
 ### telegram_get.py
 
 | Flag | Env | Description |
