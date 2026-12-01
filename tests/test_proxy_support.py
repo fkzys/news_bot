@@ -1,4 +1,5 @@
-"""Tests for bin/proxy_support.py (SOCKS5 URL parsing and the urllib opener).
+"""
+Tests for bin/proxy_support.py (SOCKS5 URL parsing and the urllib opener).
 
  Copyright (C) 2026 fkzys <fkzys@proton.me>
                     https://github.com/fkzys/news_bot

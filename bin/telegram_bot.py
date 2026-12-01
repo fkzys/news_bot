@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Telegram bot that broadcasts LLM output to authorized users.
+"""
+Telegram bot that broadcasts LLM output to authorized users.
 
 The bot long-polls the Bot API and exposes a localhost-only HTTP endpoint:
 

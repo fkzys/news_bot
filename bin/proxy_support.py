@@ -1,4 +1,5 @@
-"""SOCKS5 proxy support for outbound HTTP and Telethon connections.
+"""
+SOCKS5 proxy support for outbound HTTP and Telethon connections.
 
 Backed by ``python-socks`` (the same library Telethon uses).  ``socks5://``
 resolves the destination locally, ``socks5h://`` lets the proxy resolve it.
