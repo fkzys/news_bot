@@ -26,6 +26,7 @@ Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to res
 | `--start` / `--end` | `TELEGRAM_GET_START` / `TELEGRAM_GET_END` | Absolute range |
 | `--offset-days` … `--offset-seconds` | `TELEGRAM_GET_OFFSET_*` | Relative window (default `0`) |
 | `--human` / `--frame` | `TELEGRAM_GET_HUMAN` / `TELEGRAM_GET_FRAME` | Output style |
+| `--media` | `TELEGRAM_GET_MEDIA` | `no` (default), `yes`, or comma-separated media types; a type enables only itself |
 | `--generate-session` / `--list-channels` | `TELEGRAM_GET_GENERATE_SESSION` / `TELEGRAM_GET_LIST_CHANNELS` | One-shot modes |
 | `--llm-endpoint` | `TELEGRAM_GET_LLM_ENDPOINT` | Endpoint(s), comma-separated |
 | `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated; one model is reused for all endpoints, otherwise the Nth model pairs with the Nth `--llm-endpoint` |
@@ -105,6 +106,10 @@ telegram_get.py ... --chat @a @b -1001234567890 --offset-days 3
 telegram_get.py ... --chat @channel --start "2026-11-20-10:00" \
     --end "2026-11-25-18:00" --tz Europe/Moscow
 ```
+
+Media markers are off by default (`--media no`). With `--media yes` every attachment is kept and tagged (`[photo]`, `[video]`, `[voice]`, `[document: name.pdf]`, `[poll: question]`, `[location]`, …); with `--media <type>` only that type is enabled. Pass several types comma-separated (`--media photo,video`) or repeat the flag.\
+Types: `photo`, `video`, `video_note`, `gif`, `sticker`, `voice`, `audio`, `document`, `poll`, `location` (or `geo`), `venue`, `contact`, `dice`, `game`, `invoice`, `story`, `media`.\
+The media itself is never downloaded; the marker is what `--llm-*` passes to the model, so it knows a message had an attachment without receiving the file.
 
 ### Summarise and broadcast
 

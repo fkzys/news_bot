@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -138,6 +139,38 @@ def _range_args(start=None, end=None, days=0, hours=0, minutes=0, seconds=0):
         offset_minutes=minutes,
         offset_seconds=seconds,
     )
+
+
+def _message(text="", media=None, document=None, date=None):
+    return SimpleNamespace(
+        text=text,
+        media=media,
+        document=document,
+        date=date or datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc),
+    )
+
+
+def _media(cls, **fields):
+    media = object.__new__(cls)
+    for name, value in fields.items():
+        setattr(media, name, value)
+    return media
+
+
+def _attribute(cls, **fields):
+    attr = object.__new__(cls)
+    for name, value in fields.items():
+        setattr(attr, name, value)
+    return attr
+
+
+def _document_message(*attributes):
+    document = object.__new__(tg.types.Document)
+    document.attributes = list(attributes)
+    document.mime_type = "application/octet-stream"
+    media = object.__new__(tg.types.MessageMediaDocument)
+    media.document = document
+    return _message(media=media, document=document)
 
 
 def _set_argv(monkeypatch, argv):
@@ -371,7 +404,9 @@ def test_fetch_channel_history_stops_at_end_and_skips_empty_text():
 
     client = FakeClient()
     result = asyncio.run(
-        tg.fetch_channel_history(client, "-1001234567890", start, end)
+        tg.fetch_channel_history(
+            client, "-1001234567890", start, end, tg.MEDIA_ALL
+        )
     )
 
     assert result == [kept]
@@ -398,10 +433,256 @@ def test_fetch_channel_history_passes_username_through():
             yield kept
 
     client = FakeClient()
-    result = asyncio.run(tg.fetch_channel_history(client, "@channel", start, end))
+    result = asyncio.run(
+        tg.fetch_channel_history(client, "@channel", start, end, tg.MEDIA_ALL)
+    )
 
     assert result == [kept]
     assert client.calls == [("@channel", True, start)]
+
+
+@pytest.mark.parametrize(
+    ("media", "expected"),
+    [
+        (None, None),
+        (_media(tg.types.MessageMediaEmpty), None),
+        (_media(tg.types.MessageMediaWebPage), None),
+        (_media(tg.types.MessageMediaPhoto), "[photo]"),
+        (
+            _media(
+                tg.types.MessageMediaPoll,
+                poll=SimpleNamespace(question="Best?"),
+            ),
+            "[poll: Best?]",
+        ),
+        (_media(tg.types.MessageMediaGeo), "[location]"),
+        (_media(tg.types.MessageMediaGeoLive), "[location]"),
+        (_media(tg.types.MessageMediaVenue, title="Cafe"), "[venue: Cafe]"),
+        (
+            _media(
+                tg.types.MessageMediaContact,
+                first_name="John",
+                last_name="Doe",
+            ),
+            "[contact: John Doe]",
+        ),
+        (_media(tg.types.MessageMediaDice, emoticon="🎲"), "[dice: 🎲]"),
+        (
+            _media(
+                tg.types.MessageMediaGame,
+                game=SimpleNamespace(title="Chess"),
+            ),
+            "[game: Chess]",
+        ),
+        (_media(tg.types.MessageMediaInvoice, title="Order"), "[invoice: Order]"),
+        (_media(tg.types.MessageMediaStory), "[story]"),
+        (_media(tg.types.MessageMediaUnsupported), "[media]"),
+    ],
+)
+def test_media_label_describes_non_document_media(media, expected):
+    assert tg.media_label(_message(media=media), tg.MEDIA_ALL) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (_document_message(), "[document]"),
+        (
+            _document_message(
+                _attribute(tg.types.DocumentAttributeFilename, file_name="report.pdf")
+            ),
+            "[document: report.pdf]",
+        ),
+        (_document_message(_attribute(tg.types.DocumentAttributeSticker)), "[sticker]"),
+        (_document_message(_attribute(tg.types.DocumentAttributeAnimated)), "[gif]"),
+        (
+            _document_message(
+                _attribute(tg.types.DocumentAttributeVideo, round_message=False)
+            ),
+            "[video]",
+        ),
+        (
+            _document_message(
+                _attribute(tg.types.DocumentAttributeVideo, round_message=True)
+            ),
+            "[video note]",
+        ),
+        (
+            _document_message(_attribute(tg.types.DocumentAttributeAudio, voice=False)),
+            "[audio]",
+        ),
+        (
+            _document_message(_attribute(tg.types.DocumentAttributeAudio, voice=True)),
+            "[voice]",
+        ),
+    ],
+)
+def test_media_label_describes_document_media(message, expected):
+    assert tg.media_label(message, tg.MEDIA_ALL) == expected
+
+
+def test_fetch_channel_history_keeps_media_only_messages():
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    photo = _message(
+        media=_media(tg.types.MessageMediaPhoto),
+        date=datetime(2024, 1, 1, 6, tzinfo=timezone.utc),
+    )
+    poll = _message(
+        media=_media(
+            tg.types.MessageMediaPoll,
+            poll=SimpleNamespace(question="Q"),
+        ),
+        date=datetime(2024, 1, 1, 7, tzinfo=timezone.utc),
+    )
+    empty = _message(date=datetime(2024, 1, 1, 8, tzinfo=timezone.utc))
+    late = _message(
+        text="late",
+        date=datetime(2024, 1, 3, tzinfo=timezone.utc),
+    )
+
+    class FakeClient:
+        async def iter_messages(self, chat_ref, reverse=False, offset_date=None):
+            for message in (photo, poll, empty, late):
+                yield message
+
+    result = asyncio.run(
+        tg.fetch_channel_history(FakeClient(), "@c", start, end, tg.MEDIA_ALL)
+    )
+
+    assert result == [photo, poll]
+
+
+def test_print_message_marks_media_with_caption(capsys):
+    tg.print_message(
+        _message(text="caption", media=_media(tg.types.MessageMediaPhoto)),
+        ZoneInfo("UTC"),
+        frame=False,
+        enabled=tg.MEDIA_ALL,
+    )
+
+    assert capsys.readouterr().out == "  [2026-11-27 12:00:00] [photo] caption\n"
+
+
+def test_print_message_marks_media_without_caption(capsys):
+    tg.print_message(
+        _message(media=_media(tg.types.MessageMediaPhoto)),
+        ZoneInfo("UTC"),
+        frame=False,
+        enabled=tg.MEDIA_ALL,
+    )
+
+    assert capsys.readouterr().out == "  [2026-11-27 12:00:00] [photo]\n"
+
+
+def test_print_message_omits_disabled_media(capsys):
+    tg.print_message(
+        _message(text="caption", media=_media(tg.types.MessageMediaPhoto)),
+        ZoneInfo("UTC"),
+        frame=False,
+        enabled=frozenset(),
+    )
+
+    assert capsys.readouterr().out == "  [2026-11-27 12:00:00] caption\n"
+
+
+def test_media_label_honours_enabled_types():
+    message = _message(media=_media(tg.types.MessageMediaPhoto))
+
+    assert tg.media_label(message, frozenset()) is None
+    assert tg.media_label(message, frozenset({"video"})) is None
+    assert tg.media_label(message, frozenset({"photo"})) == "[photo]"
+
+
+def test_fetch_channel_history_filters_media_by_type():
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    photo = _message(
+        media=_media(tg.types.MessageMediaPhoto),
+        date=datetime(2024, 1, 1, 6, tzinfo=timezone.utc),
+    )
+    poll = _message(
+        media=_media(
+            tg.types.MessageMediaPoll,
+            poll=SimpleNamespace(question="Q"),
+        ),
+        date=datetime(2024, 1, 1, 7, tzinfo=timezone.utc),
+    )
+
+    class FakeClient:
+        async def iter_messages(self, chat_ref, reverse=False, offset_date=None):
+            for message in (photo, poll):
+                yield message
+
+    result = asyncio.run(
+        tg.fetch_channel_history(
+            FakeClient(), "@c", start, end, frozenset({"photo"})
+        )
+    )
+
+    assert result == [photo]
+    assert asyncio.run(
+        tg.fetch_channel_history(FakeClient(), "@c", start, end, frozenset())
+    ) == []
+
+
+def test_parse_media_modes():
+    assert tg.parse_media([]) == frozenset()
+    assert tg.parse_media(["no"]) == frozenset()
+    assert tg.parse_media(["yes"]) == tg.MEDIA_ALL
+    assert tg.parse_media(["photo"]) == frozenset({"photo"})
+    assert tg.parse_media(["photo,video"]) == frozenset({"photo", "video"})
+    assert tg.parse_media(["PHOTO", " video "]) == frozenset({"photo", "video"})
+    assert tg.parse_media(["geo"]) == frozenset({"location"})
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["bogus"],
+        ["yes", "photo"],
+        ["no", "photo"],
+    ],
+)
+def test_parse_media_rejects_invalid_values(values):
+    with pytest.raises(ValueError):
+        tg.parse_media(values)
+
+
+def test_parser_media_defaults_to_no(monkeypatch):
+    monkeypatch.delenv("TELEGRAM_GET_MEDIA", raising=False)
+
+    assert tg.build_parser().parse_args([]).media == []
+
+
+def test_parser_reads_media_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_MEDIA", "photo,video")
+
+    assert tg.build_parser().parse_args([]).media == ["photo", "video"]
+
+
+def test_parser_media_cli_extends_env(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_GET_MEDIA", "photo")
+
+    args = tg.build_parser().parse_args(["--media", "video"])
+
+    assert args.media == ["photo", "video"]
+
+
+def test_main_rejects_unknown_media(monkeypatch, capsys):
+    code = _run_main(monkeypatch, ["--media", "bogus"])
+
+    assert code == 2
+    assert "unknown --media value" in capsys.readouterr().err
+
+
+def test_main_help_lists_media_option(monkeypatch, capsys):
+    code = _run_main(monkeypatch, ["--help"])
+
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "--media" in output
+    assert "TELEGRAM_GET_MEDIA" in output
 
 
 def test_query_llm_posts_openai_payload(llm):
@@ -953,6 +1234,7 @@ def wiring(monkeypatch):
 
     async def fake_async(args, tz, start, end):
         calls["chat"] = list(args.chat or [])
+        calls["media"] = args.media
         print("FETCHED")
 
     def fake_fallback(candidates, prompt, content, timeout, retries, delay):
@@ -983,6 +1265,34 @@ def wiring(monkeypatch):
     monkeypatch.setattr(tg, "query_fallback", fake_fallback)
     monkeypatch.setattr(tg, "query_parallel", fake_parallel)
     return calls
+
+
+def test_main_parses_media_selection(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a", "--media", "photo",
+        ],
+    )
+
+    tg.main()
+
+    assert wiring["media"] == frozenset({"photo"})
+
+
+def test_main_defaults_media_to_no(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a",
+        ],
+    )
+
+    tg.main()
+
+    assert wiring["media"] == frozenset()
 
 
 def test_main_fallback_uses_env_key_and_captured_output(monkeypatch, capsys, wiring):

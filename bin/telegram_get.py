@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError
+from telethon.tl import types
 from telethon.tl.custom import Message
 from telethon.tl.types import Channel, PeerChannel
 
@@ -113,7 +114,9 @@ are appended to that list. One key is reused for all endpoints, otherwise the
 Nth key pairs with the Nth --llm-endpoint. Models pair the same way; pass
 --llm-all-models to try every model on every endpoint instead.
 
-Media-only messages (no text or caption) are skipped.
+Media markers are opt-in: --media yes marks every attachment, --media <type>
+enables only that type (comma-separated for several), and the default is no.
+Media is never downloaded; the marker is what the LLM receives.
 """,
     )
 
@@ -163,6 +166,13 @@ Media-only messages (no text or caption) are skipped.
         "--frame", "--box", action="store_true",
         default=env_flag("TELEGRAM_GET_FRAME"),
         help="Draw a box around each message (env: TELEGRAM_GET_FRAME)",
+    )
+    parser.add_argument(
+        "--media", action="append", metavar="MODE",
+        default=env_list("TELEGRAM_GET_MEDIA") or [],
+        help="Mark attached media in the output: no (default), yes, or a "
+             "comma-separated list of " + ", ".join(MEDIA_TYPES) + "; a type "
+             "enables only that type (env: TELEGRAM_GET_MEDIA)",
     )
     # Telegram stores message dates in UTC; an explicit timezone makes
     # CLI-provided dates unambiguous and comparable.
@@ -379,11 +389,62 @@ def chat_reference(chat: str) -> Union[str, PeerChannel]:
     return chat
 
 
+MEDIA_TYPES = (
+    "photo",
+    "video",
+    "video_note",
+    "gif",
+    "sticker",
+    "voice",
+    "audio",
+    "document",
+    "poll",
+    "location",
+    "venue",
+    "contact",
+    "dice",
+    "game",
+    "invoice",
+    "story",
+    "media",
+)
+MEDIA_ALL = frozenset(MEDIA_TYPES)
+MEDIA_ALIASES = {"geo": "location"}
+
+
+def parse_media(values: list[str]) -> frozenset[str]:
+    """Turn the --media values into the set of enabled marker types."""
+    names = {
+        MEDIA_ALIASES.get(item.strip().lower(), item.strip().lower())
+        for value in values
+        for item in value.split(",")
+        if item.strip()
+    }
+    if not names or names == {"no"}:
+        return frozenset()
+    if "no" in names:
+        raise ValueError("--media no cannot be combined with other values")
+    if "yes" in names:
+        if len(names) > 1:
+            raise ValueError("--media yes cannot be combined with media types")
+        return MEDIA_ALL
+    unknown = names - MEDIA_ALL
+    if unknown:
+        raise ValueError(
+            "unknown --media value(s): "
+            + ", ".join(sorted(unknown))
+            + "; expected yes, no, or "
+            + ", ".join(MEDIA_TYPES)
+        )
+    return frozenset(names)
+
+
 async def fetch_channel_history(
     client: TelegramClient,
     chat: str,
     start: datetime,
     end: datetime,
+    enabled: frozenset[str],
 ) -> list[Message]:
     chat_ref = chat_reference(chat)
 
@@ -392,21 +453,108 @@ async def fetch_channel_history(
     async for message in client.iter_messages(chat_ref, reverse=True, offset_date=start):
         if message.date > end:
             break
-        if message.text:
+        if message.text or media_label(message, enabled):
             collected.append(message)
     return collected
 
 
-def print_message(msg: Message, tz: ZoneInfo, frame: bool) -> None:
+def _describe_document(message: Message) -> tuple[str, str]:
+    document = message.document
+    attributes = document.attributes if document else []
+    if any(isinstance(attr, types.DocumentAttributeSticker) for attr in attributes):
+        return "sticker", "[sticker]"
+    if any(isinstance(attr, types.DocumentAttributeAnimated) for attr in attributes):
+        return "gif", "[gif]"
+    for attr in attributes:
+        if isinstance(attr, types.DocumentAttributeVideo):
+            if getattr(attr, "round_message", False):
+                return "video_note", "[video note]"
+            return "video", "[video]"
+    for attr in attributes:
+        if isinstance(attr, types.DocumentAttributeAudio):
+            if getattr(attr, "voice", False):
+                return "voice", "[voice]"
+            return "audio", "[audio]"
+    name = next(
+        (
+            attr.file_name
+            for attr in attributes
+            if isinstance(attr, types.DocumentAttributeFilename)
+        ),
+        None,
+    )
+    if name:
+        return "document", f"[document: {name}]"
+    return "document", "[document]"
+
+
+def _describe_media(message: Message) -> Optional[tuple[str, str]]:
+    media = getattr(message, "media", None)
+    if media is None or isinstance(media, types.MessageMediaEmpty):
+        return None
+    if isinstance(media, types.MessageMediaWebPage):
+        # The link itself is already part of the message text.
+        return None
+    if isinstance(media, types.MessageMediaPhoto):
+        return "photo", "[photo]"
+    if isinstance(media, types.MessageMediaDocument):
+        return _describe_document(message)
+    if isinstance(media, types.MessageMediaPoll):
+        question = getattr(getattr(media, "poll", None), "question", None)
+        return "poll", f"[poll: {question}]" if question else "[poll]"
+    if isinstance(media, (types.MessageMediaGeo, types.MessageMediaGeoLive)):
+        return "location", "[location]"
+    if isinstance(media, types.MessageMediaVenue):
+        title = getattr(media, "title", None)
+        return "venue", f"[venue: {title}]" if title else "[venue]"
+    if isinstance(media, types.MessageMediaContact):
+        name = " ".join(
+            part for part in (
+                getattr(media, "first_name", ""),
+                getattr(media, "last_name", ""),
+            ) if part
+        ).strip()
+        return "contact", f"[contact: {name}]" if name else "[contact]"
+    if isinstance(media, types.MessageMediaDice):
+        emoticon = getattr(media, "emoticon", None)
+        return "dice", f"[dice: {emoticon}]" if emoticon else "[dice]"
+    if isinstance(media, types.MessageMediaGame):
+        title = getattr(getattr(media, "game", None), "title", None)
+        return "game", f"[game: {title}]" if title else "[game]"
+    if isinstance(media, types.MessageMediaInvoice):
+        title = getattr(media, "title", None)
+        return "invoice", f"[invoice: {title}]" if title else "[invoice]"
+    if isinstance(media, types.MessageMediaStory):
+        return "story", "[story]"
+    return "media", "[media]"
+
+
+def media_label(message: Message, enabled: frozenset[str]) -> Optional[str]:
+    """Return the marker for attached media when its type is enabled."""
+    described = _describe_media(message)
+    if described is None:
+        return None
+    kind, label = described
+    return label if kind in enabled else None
+
+
+def print_message(
+    msg: Message,
+    tz: ZoneInfo,
+    frame: bool,
+    enabled: frozenset[str],
+) -> None:
     stamp = f"[{msg.date.astimezone(tz):%Y-%m-%d %H:%M:%S}]"
     text = msg.text or ""
+    label = media_label(msg, enabled)
+    body = f"{label} {text}" if label and text else (label or text)
     if not frame:
-        print(f"  {stamp} {text}")
+        print(f"  {stamp} {body}")
         return
 
     max_inner = min(shutil.get_terminal_size(fallback=(80, 24)).columns, 100) - 6
     lines = [stamp]
-    for raw in text.splitlines() or [""]:
+    for raw in body.splitlines() or [""]:
         lines.extend(textwrap.wrap(raw, width=max_inner) or [""])
 
     inner = max(len(line) for line in lines)
@@ -694,12 +842,14 @@ async def async_main(
                 print(f'=== "{title}" ===')
             else:
                 print(f"=== {chat} ===")
-            messages = await fetch_channel_history(client, chat, start, end)
+            messages = await fetch_channel_history(
+                client, chat, start, end, args.media
+            )
             if not messages:
-                print("  (no text messages in range)\n")
+                print("  (no messages in range)\n")
                 continue
             for msg in messages:
-                print_message(msg, tz, args.frame)
+                print_message(msg, tz, args.frame, args.media)
             print(f"  — {len(messages)} message(s)\n")
     finally:
         await client.disconnect()
@@ -708,6 +858,11 @@ async def async_main(
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+
+    try:
+        args.media = parse_media(args.media)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if args.chat:
         args.chat = [
