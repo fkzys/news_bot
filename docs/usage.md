@@ -1,27 +1,71 @@
 # news_bot
 
+Two command-line tools:
+
+- `telegram_get.py` fetches messages from Telegram channels, optionally summarises them with an LLM, and prints or publishes the result.
+- `telegram_bot.py` long-polls the Bot API, authorises subscribers from a token file, and broadcasts whatever it is told to publish.
+
+## Quick start
+
+Generate a session string once:
+
+```bash
+telegram_get.py --generate-session --api-id 123 --api-hash abc
+```
+
+List the channels the account can read:
+
+```bash
+telegram_get.py --list-channels --api-id 123 --api-hash abc --session-string "..."
+```
+
+Fetch the last 12 hours:
+
+```bash
+telegram_get.py --api-id 123 --api-hash abc --session-string "..." --chat @channel
+```
+
+Run the bot, with a token file in place (see [Tokens](#tokens)):
+
+```bash
+telegram_bot.py --token "$TELEGRAM_BOT_TOKEN"
+```
+
+Fetch, summarise, and publish:
+
+```bash
+telegram_get.py --api-id 123 --api-hash abc --session-string "..." \
+    --chat @channel --llm-prompt "Summarise the news" \
+    --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini \
+    --llm-api-key "$OPENAI_KEY" \
+    --bot-url http://127.0.0.1:8787/publish --bot-publish-token "$PUBLISH_TOKEN"
+```
+
+Without `--bot-url`, the summary goes to stdout.
+
 ## Configuration
 
-Every flag has an environment-variable equivalent: `TELEGRAM_GET_*` for `telegram_get.py`, `TELEGRAM_BOT_*` for `telegram_bot.py`.\
-A flag on the command line overrides its environment variable. Boolean flags accept `1`, `true`, `yes` or `on`.
+Every flag has an environment-variable equivalent: `TELEGRAM_GET_*` for `telegram_get.py`, `TELEGRAM_BOT_*` for `telegram_bot.py`. A command-line flag overrides its environment variable. Boolean flags accept `1`, `true`, `yes`, or `on`.
 
-Both binaries are configured through `EnvironmentFile`s that hold the secrets (mode 600): `/etc/telegram_get.conf` and `/etc/news_bot.conf` under systemd, `/opt/news_bot/config/` under Podman.\
-`--chat`, `--llm-endpoint`, `--llm-model` and `--llm-api-key` are repeatable; their environment variables take a comma-separated list, and flags added on the command line extend that list.
+Under systemd the units load secrets from `EnvironmentFile`s (mode 600): `/etc/telegram_get.conf` and `/etc/news_bot.conf`. Under Podman they live in `/opt/news_bot/config/` or `~/.config/news_bot/`.
 
-For a multi-line system prompt with formatting, put it in a file and point `--llm-prompt-file` / `TELEGRAM_GET_LLM_PROMPT_FILE` at it; the file is read verbatim and `--llm-prompt` wins when set.
+`--chat`, `--llm-endpoint`, `--llm-model`, and `--llm-api-key` are repeatable. Their environment variables take a comma-separated list; flags add to that list.
 
-Both binaries accept `--socks-proxy` / `TELEGRAM_*_SOCKS_PROXY` for outbound traffic: on the fetch side it covers Telethon and the LLM HTTP calls, on the bot side the Bot API.\
-Use `socks5h://` to resolve names at the proxy (no DNS leak), `socks5://` to resolve locally; loopback destinations always connect directly.
+For a multi-line prompt, point `--llm-prompt-file` / `TELEGRAM_GET_LLM_PROMPT_FILE` at a file. The file is read verbatim; `--llm-prompt` wins when both are set.
+
+Both binaries accept `--socks-proxy` / `TELEGRAM_*_SOCKS_PROXY` for outbound traffic. On the fetch side it covers Telethon and LLM HTTP calls; on the bot side it covers the Bot API. Use `socks5h://` to resolve names at the proxy and `socks5://` to resolve locally; loopback destinations connect directly.
 
 In a rootless Podman pod, a SOCKS proxy listening on the host's loopback is not reachable at `127.0.0.1`: add `Network=pasta:--map-host-loopback,169.254.1.3` to the rootless pod and use `169.254.1.3:<port>` in the proxy URL.
+
+## CLI
 
 ### telegram_get.py
 
 | Flag | Env | Description |
 |---|---|---|
 | `--api-id` | `TELEGRAM_GET_API_ID` | Telegram API ID (required) |
-| `--api-hash` | `TELEGRAM_GET_API_HASH` | Telegram API hash |
-| `--session-string` | `TELEGRAM_GET_SESSION_STRING` | Telethon `StringSession` |
+| `--api-hash` | `TELEGRAM_GET_API_HASH` | Telegram API hash (required) |
+| `--session-string` | `TELEGRAM_GET_SESSION_STRING` | Telethon `StringSession`; not needed with `--generate-session` |
 | `--chat` | `TELEGRAM_GET_CHAT` | Channels (comma- or space-separated, repeatable) |
 | `--tz` | `TELEGRAM_GET_TZ` | Timezone for `--start`/`--end` (default `UTC`) |
 | `--socks-proxy` | `TELEGRAM_GET_SOCKS_PROXY` | SOCKS5 URL for Telethon and LLM HTTP (`socks5://` or `socks5h://`) |
@@ -31,38 +75,50 @@ In a rootless Podman pod, a SOCKS proxy listening on the host's loopback is not 
 | `--media` | `TELEGRAM_GET_MEDIA` | `no` (default), `yes`, or comma-separated media types; a type enables only itself |
 | `--generate-session` / `--list-channels` | `TELEGRAM_GET_GENERATE_SESSION` / `TELEGRAM_GET_LIST_CHANNELS` | One-shot modes |
 | `--llm-endpoint` | `TELEGRAM_GET_LLM_ENDPOINT` | Endpoint(s), comma-separated |
-| `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated; one model is reused for all endpoints, otherwise the Nth model pairs with the Nth `--llm-endpoint` |
-| `--llm-all-models` | `TELEGRAM_GET_LLM_ALL_MODELS` | Try every model on every endpoint (Cartesian product) instead of pairing models with endpoints |
-| `--llm-prompt` | `TELEGRAM_GET_LLM_PROMPT` | System prompt; the script output is the user message |
+| `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated; one model is reused for all endpoints, otherwise the Nth model pairs with the Nth endpoint |
+| `--llm-all-models` | `TELEGRAM_GET_LLM_ALL_MODELS` | Try every model on every endpoint instead of pairing models with endpoints |
+| `--llm-prompt` | `TELEGRAM_GET_LLM_PROMPT` | System prompt; the fetched messages are the user message |
 | `--llm-prompt-file` | `TELEGRAM_GET_LLM_PROMPT_FILE` | Path to a prompt file (multi-line/formatting); used when `--llm-prompt` is empty |
-| `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token(s); one key is reused for all endpoints, otherwise the Nth key pairs with the Nth `--llm-endpoint` |
+| `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token(s); one key is reused for all endpoints, otherwise the Nth key pairs with the Nth endpoint |
 | `--llm-mode` | `TELEGRAM_GET_LLM_MODE` | `fallback` (default) or `parallel` |
 | `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint`; only used with `--llm-all-models` |
-| `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Rate-limit retries of the last candidate (default `6`, `0` disables) |
+| `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Retries after `429` or timeout (default `6`, `0` disables) |
 | `--llm-retry-delay` | `TELEGRAM_GET_LLM_RETRY_DELAY` | Initial backoff in seconds, doubled each retry up to 60 (default `5`) |
 | `--llm-timeout` | `TELEGRAM_GET_LLM_TIMEOUT` | Per-request timeout in seconds (default `120`) |
-| `--bot-url` | `TELEGRAM_GET_BOT_URL` | Publish endpoint of `telegram_bot.py` |
+| `--bot-url` | `TELEGRAM_GET_BOT_URL` | Publish endpoint of `telegram_bot.py`; requires LLM mode |
 | `--bot-publish-token` | `TELEGRAM_GET_BOT_PUBLISH_TOKEN` | `X-Publish-Token` for that endpoint |
 
-LLM keys bind to endpoints **by position**: with `--llm-endpoint A --llm-endpoint B`, pass `--llm-api-key kA --llm-api-key kB` (or `TELEGRAM_GET_LLM_KEY=kA,kB`) so `kA` is used for `A` and `kB` for `B`. A single key is reused for every endpoint; any other count is an error.
+#### Time range
 
-Models bind the same way: `--llm-model mA --llm-model mB` (or `TELEGRAM_GET_LLM_MODEL=mA,mB`) sends `mA` to `A` and `mB` to `B`; a single model is reused for every endpoint. Pass `--llm-all-models` to try every model on every endpoint instead, in which case `--llm-priority` chooses whether errors move to the next model or the next endpoint first. To try several models on the same endpoint, repeat the endpoint with each model.
+The default window is the last 12 hours. `--offset-days`, `--offset-hours`, `--offset-minutes`, and `--offset-seconds` replace that default and can be combined.
 
-Session and channel helpers:
+`--start` and `--end` accept `YYYY-MM-DD-HH:MM` or `YYYY-MM-DD HH:MM` in `--tz` (seconds optional). If `--end` is omitted it defaults to now; if `--start` is omitted it defaults to the offset window before `--end`.
 
-```bash
-# interactive login, prints a session string
-telegram_get.py --generate-session --api-id 123 --api-hash abc
+#### Media
 
-# channels the account can read
-telegram_get.py --list-channels --api-id 123 --api-hash abc --session-string "..."
-```
+`--media no` is the default and drops messages that contain only media. `--media yes` keeps every attachment and adds a marker such as `[photo]`, `[video]`, `[voice]`, `[document: name.pdf]`, `[poll: question]`, or `[location]`.
+
+`--media <type>` enables only that type; pass several comma-separated (`--media photo,video`) or repeat the flag. Types: `photo`, `video`, `video_note`, `gif`, `sticker`, `voice`, `audio`, `document`, `poll`, `location` (or `geo`), `venue`, `contact`, `dice`, `game`, `invoice`, `story`, `media`.
+
+Media is never downloaded. The marker is what the LLM receives, so it knows a message had an attachment without receiving the file.
+
+#### LLM
+
+LLM mode is enabled by any `--llm-*` option. It requires an endpoint, a model, a prompt, and an API key; the fetched messages are sent as the user message.
+
+Endpoints, models, and keys pair by position: one value is reused for every endpoint, otherwise the Nth value goes with the Nth endpoint. `--llm-all-models` tries every model on every endpoint; `--llm-priority` then chooses whether errors move to the next model or the next endpoint first.
+
+`--llm-mode fallback` tries candidates one by one. `--llm-mode parallel` queries all of them at once and takes the first answer. HTTP `429` and transient timeouts are retried with exponential backoff (`--llm-retry-delay`, capped at 60 s) up to `--llm-retries` (default `6`). Only HTTP `429` is treated as a rate limit; a `402` payment error is not.
+
+#### Bot delivery
+
+`--bot-url` posts the LLM answer to `telegram_bot.py`; `--bot-publish-token` sets the `X-Publish-Token` header. Without `--bot-url`, the answer is printed to stdout. The bot must be running and its publish token must match.
 
 ### telegram_bot.py
 
-Subscribers are authorised from a token file (`~/.config/telegram_bot/tokens.txt` by default; the systemd unit uses `/var/lib/news_bot/tokens.txt`).\
-One entry per line, `chat_id:token` for a specific chat or `token:secret` for a shared token accepted from any chat;\
-`#` starts a comment line:
+#### Tokens
+
+Subscribers are authorised from a token file (`~/.config/telegram_bot/tokens.txt` by default; the systemd unit uses `/var/lib/news_bot/tokens.txt`). One entry per line:
 
 ```
 # a specific chat
@@ -71,8 +127,7 @@ One entry per line, `chat_id:token` for a specific chat or `token:secret` for a 
 token:shared-secret
 ```
 
-An authorised chat is persisted by token hash in `~/.local/state/telegram_bot/authorized.json` (the unit uses `/var/lib/news_bot/authorized.json`), so a restart does not force re-authentication.\
-Removing or changing a line revokes the subscription on the next broadcast.
+`#` starts a comment line. Authorised chats are persisted by token hash in `~/.local/state/telegram_bot/authorized.json` (the unit uses `/var/lib/news_bot/authorized.json`), so a restart does not force re-authentication. Removing or changing a line revokes the subscription on the next broadcast.
 
 | Flag | Env | Default |
 |---|---|---|
@@ -87,10 +142,24 @@ Removing or changing a line revokes the subscription on the next broadcast.
 | `--poll-timeout` | `TELEGRAM_BOT_POLL_TIMEOUT` | `25` |
 | `--language` | `TELEGRAM_BOT_LANGUAGE` | `en` (`en` or `ru`) |
 
-`--language` localises only the bot's own prompts and confirmations; the summary text is whatever the LLM returns for `--llm-prompt` on the fetch side, so set that prompt in the target language.
+#### Publish endpoint
 
-`--publish-token` guards `/publish`. The Arch package generates a random value on first install and writes the same one to `/etc/news_bot.conf` and `/etc/telegram_get.conf`, so nothing has to be copied; an upgrade keeps the existing value (see [notes](notes.md#publish-token)).\
-Without a token the endpoint still runs on loopback, but a non-loopback `--listen-host` is rejected. To rotate, set a new value in both files and restart both units.
+`POST /publish` accepts `{"text": "..."}` and returns `202` when the text is queued:
+
+```bash
+curl -X POST http://127.0.0.1:8787/publish \
+     -H 'Content-Type: application/json' \
+     -H 'X-Publish-Token: secret' \
+     -d '{"text":"hello"}'
+```
+
+`GET /health` returns `{"ok": true, "worker": "alive"}` while the broadcast worker is running, and `503` with `{"ok": false, "worker": "dead"}` if it has stopped.
+
+`--publish-token` guards `/publish`. The Arch package generates a random value on first install and writes the same one to `/etc/news_bot.conf` and `/etc/telegram_get.conf`, so nothing has to be copied; an upgrade keeps the existing value (see [notes](notes.md#publish-token)). Without a token the endpoint still runs on loopback, but a non-loopback `--listen-host` is rejected. To rotate, set a new value in both files and restart both units.
+
+#### Language
+
+`--language` localises only the bot's own prompts and confirmations. The summary text is whatever the LLM returns for `--llm-prompt` on the fetch side, so set that prompt in the target language.
 
 ## Usage
 
@@ -109,13 +178,9 @@ telegram_get.py ... --chat @channel --start "2026-11-20-10:00" \
     --end "2026-11-25-18:00" --tz Europe/Moscow
 ```
 
-Media markers are off by default (`--media no`). With `--media yes` every attachment is kept and tagged (`[photo]`, `[video]`, `[voice]`, `[document: name.pdf]`, `[poll: question]`, `[location]`, …); with `--media <type>` only that type is enabled. Pass several types comma-separated (`--media photo,video`) or repeat the flag.\
-Types: `photo`, `video`, `video_note`, `gif`, `sticker`, `voice`, `audio`, `document`, `poll`, `location` (or `geo`), `venue`, `contact`, `dice`, `game`, `invoice`, `story`, `media`.\
-The media itself is never downloaded; the marker is what `--llm-*` passes to the model, so it knows a message had an attachment without receiving the file.
-
 ### Summarise and broadcast
 
-Run the bot, then fetch, summarise and publish:
+Run the bot, then fetch, summarise, and publish:
 
 ```bash
 telegram_bot.py --token "$TELEGRAM_BOT_TOKEN"
@@ -127,8 +192,6 @@ telegram_get.py --api-id 123 --api-hash abc --session-string "..." \
     --bot-url http://127.0.0.1:8787/publish --bot-publish-token "$PUBLISH_TOKEN"
 ```
 
-Without `--bot-url` the summary is printed to stdout instead of published.
-
 ### Publish directly
 
 ```bash
@@ -137,7 +200,3 @@ curl -X POST http://127.0.0.1:8787/publish \
      -H 'X-Publish-Token: secret' \
      -d '{"text":"hello"}'
 ```
-
-`GET /health` returns `{"ok": true, "worker": "alive"}` while the broadcast worker is\
-running, and `503` with `{"ok": false, "worker": "dead"}` if it has stopped. Only HTTP\
-`429` is treated as a rate limit and retried; a `402` payment error is not.

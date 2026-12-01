@@ -10,8 +10,28 @@ Fetch messages from Telegram channels, optionally summarise them with an LLM, an
 
 ## Docs
 
-- **[usage](docs/usage.md)** — flags, environment variables and examples.
-- **[notes](docs/notes.md)** — how the package is wired: users, units, timer, state.
+- **[usage](docs/usage.md)** — CLI reference, configuration and examples.
+    - [Quick start](docs/usage.md#quick-start)
+    - [Configuration](docs/usage.md#configuration)
+    - [telegram_get.py](docs/usage.md#telegram_getpy)
+        - [Time range](docs/usage.md#time-range)
+        - [Media](docs/usage.md#media)
+        - [LLM](docs/usage.md#llm)
+        - [Bot delivery](docs/usage.md#bot-delivery)
+    - [telegram_bot.py](docs/usage.md#telegram_botpy)
+        - [Tokens](docs/usage.md#tokens)
+        - [Publish endpoint](docs/usage.md#publish-endpoint)
+        - [Language](docs/usage.md#language)
+    - [Usage](docs/usage.md#usage)
+        - [Fetch messages](docs/usage.md#fetch-messages)
+        - [Summarise and broadcast](docs/usage.md#summarise-and-broadcast)
+        - [Publish directly](docs/usage.md#publish-directly)
+- **[notes](docs/notes.md)** — runtime layout and operational notes.
+    - [Runtime layout](docs/notes.md#runtime-layout)
+    - [Schedule](docs/notes.md#schedule)
+    - [Publish token](docs/notes.md#publish-token)
+    - [State](docs/notes.md#state)
+    - [Language](docs/notes.md#language)
 
 ## Install
 
@@ -71,7 +91,7 @@ install -m 644 quadlet/rootless/news_bot.pod quadlet/rootless/1-news_bot.contain
 install -m 644 quadlet/telegram_get-morning.timer quadlet/telegram_get-evening.timer ~/.config/systemd/user/
 ```
 
-Fill in `~/.config/news_bot/news_bot.conf` and `~/.config/news_bot/telegram_get.conf`, bot token, API credentials, channels; see [usage](docs/usage.md#configuration)), then start the pod and timers:
+Fill in `~/.config/news_bot/news_bot.conf` and `~/.config/news_bot/telegram_get.conf`, bot token, API credentials, channels; see [usage](docs/usage.md#configuration), then start the pod and timers:
 
 ```bash
 systemctl --user daemon-reload
@@ -105,7 +125,7 @@ bot token, API credentials, channels; `TELEGRAM_GET_LLM_KEY` and `TELEGRAM_GET_L
 
 For a multi-line LLM prompt, install it 0644:
 ```bash
-sudo install -m644 prompt.md /opt/news_bot/config/telegram_get.prompt`
+sudo install -m644 prompt.md /opt/news_bot/config/telegram_get.prompt
 ```
 
 Then set `TELEGRAM_GET_LLM_PROMPT_FILE=/app/config/telegram_get.prompt` in `telegram_get.conf` and after this:
