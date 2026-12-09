@@ -259,8 +259,9 @@ Media is never downloaded; the marker is what the LLM receives.
     llm.add_argument(
         "--llm-retries", type=int, metavar="N",
         default=env("TELEGRAM_GET_LLM_RETRIES"),
-        help="Rate-limit retries of the last candidate; default: "
-             f"{DEFAULT_LLM_RETRIES}, 0 disables (env: TELEGRAM_GET_LLM_RETRIES)",
+        help="Retries of the last candidate on rate limits, timeouts and empty "
+             f"answers; default: {DEFAULT_LLM_RETRIES}, 0 disables "
+             "(env: TELEGRAM_GET_LLM_RETRIES)",
     )
     llm.add_argument(
         "--llm-retry-delay", type=float, metavar="SEC",
@@ -668,9 +669,17 @@ def query_llm(
         raise LLMError(f"LLM response is not valid JSON: {exc}") from exc
 
     try:
-        return body["choices"][0]["message"]["content"] or ""
+        content = body["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise LLMError(f"Unexpected LLM response: {body}") from exc
+
+    # A blank 200 is not an answer: fail it so fallback tries the next candidate.
+    if not isinstance(content, str) or not content.strip():
+        raise LLMError(
+            f"LLM returned an empty response from {model} at {endpoint}",
+            retryable=True,
+        )
+    return content
 
 
 def publish_to_bot(
@@ -711,6 +720,7 @@ def query_fallback(
             )
         except LLMError as exc:
             if index + 1 < len(candidates):
+                print(f"{exc}; trying the next candidate", file=sys.stderr)
                 index += 1
                 continue
             if not exc.retryable:

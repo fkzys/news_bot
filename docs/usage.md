@@ -82,7 +82,7 @@ In a rootless Podman pod, a SOCKS proxy listening on the host's loopback is not 
 | `--llm-api-key` | `TELEGRAM_GET_LLM_KEY` | Bearer token(s); one key is reused for all endpoints, otherwise the Nth key pairs with the Nth endpoint |
 | `--llm-mode` | `TELEGRAM_GET_LLM_MODE` | `fallback` (default) or `parallel` |
 | `--llm-priority` | `TELEGRAM_GET_LLM_PRIORITY` | `model` (default) or `endpoint`; only used with `--llm-all-models` |
-| `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Retries after `429` or timeout (default `6`, `0` disables) |
+| `--llm-retries` | `TELEGRAM_GET_LLM_RETRIES` | Retries after `429`, timeout, or empty answer (default `6`, `0` disables) |
 | `--llm-retry-delay` | `TELEGRAM_GET_LLM_RETRY_DELAY` | Initial backoff in seconds, doubled each retry up to 60 (default `5`) |
 | `--llm-timeout` | `TELEGRAM_GET_LLM_TIMEOUT` | Per-request timeout in seconds (default `120`) |
 | `--bot-url` | `TELEGRAM_GET_BOT_URL` | Publish endpoint of `telegram_bot.py`; requires LLM mode |
@@ -109,6 +109,8 @@ LLM mode is enabled by any `--llm-*` option. It requires an endpoint, a model, a
 Endpoints, models, and keys pair by position: one value is reused for every endpoint, otherwise the Nth value goes with the Nth endpoint. `--llm-all-models` tries every model on every endpoint; `--llm-priority` then chooses whether errors move to the next model or the next endpoint first.
 
 `--llm-mode fallback` tries candidates one by one. `--llm-mode parallel` queries all of them at once and takes the first answer. HTTP `429` and transient timeouts are retried with exponential backoff (`--llm-retry-delay`, capped at 60 s) up to `--llm-retries` (default `6`). Only HTTP `429` is treated as a rate limit; a `402` payment error is not.
+
+An empty answer (HTTP `200` with blank or missing content) is not accepted: fallback moves on to the next model or endpoint, parallel ignores it and waits for another candidate, and the last candidate is retried like a timeout.
 
 #### Bot delivery
 

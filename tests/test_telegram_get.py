@@ -706,10 +706,18 @@ def test_query_llm_posts_openai_payload(llm):
     ]
 
 
-def test_query_llm_returns_empty_string_for_null_content(llm):
-    llm.route("empty", lambda attempt, request: (200, {"choices": [{"message": {"content": None}}]}))
+@pytest.mark.parametrize("content", [None, "", "  \n\t "])
+def test_query_llm_rejects_empty_content(llm, content):
+    llm.route(
+        "empty",
+        lambda attempt, request: (200, {"choices": [{"message": {"content": content}}]}),
+    )
 
-    assert tg.query_llm(_endpoint(llm, "empty"), "K", "M", "P", "C", 5) == ""
+    with pytest.raises(tg.LLMError, match="empty response") as exc_info:
+        tg.query_llm(_endpoint(llm, "empty"), "K", "M", "P", "C", 5)
+
+    assert exc_info.value.retryable is True
+    assert llm.count("empty") == 1
 
 
 def test_query_llm_marks_429_rate_limit_retryable(llm):
@@ -806,6 +814,48 @@ def test_query_fallback_switches_on_server_error(llm):
     assert answer == "GOOD"
     assert llm.count("bad") == 1
     assert llm.count("good") == 1
+
+
+def test_query_fallback_switches_on_empty_response(llm):
+    llm.route("empty", lambda attempt, request: _answer(""))
+    llm.route("good", lambda attempt, request: _answer("GOOD"))
+
+    answer = tg.query_fallback(
+        _candidates(
+            (_endpoint(llm, "empty"), "K", "m1"),
+            (_endpoint(llm, "good"), "K", "m2"),
+        ),
+        "P",
+        "C",
+        5,
+        None,
+        0.01,
+    )
+
+    assert answer == "GOOD"
+    assert llm.count("empty") == 1
+    assert llm.count("good") == 1
+
+
+def test_query_fallback_raises_when_every_candidate_is_empty(llm):
+    llm.route("empty1", lambda attempt, request: _answer(""))
+    llm.route("empty2", lambda attempt, request: _answer("   "))
+
+    with pytest.raises(tg.LLMError, match="empty response"):
+        tg.query_fallback(
+            _candidates(
+                (_endpoint(llm, "empty1"), "K", "m1"),
+                (_endpoint(llm, "empty2"), "K", "m2"),
+            ),
+            "P",
+            "C",
+            5,
+            0,
+            0.01,
+        )
+
+    assert llm.count("empty1") == 1
+    assert llm.count("empty2") == 1
 
 
 def test_query_fallback_switches_on_rate_limit_when_alternative_exists(llm):
@@ -932,6 +982,25 @@ def test_query_parallel_first_success_wins(llm):
     assert answer == "FAST"
     assert llm.count("slow") == 1
     assert llm.count("fast") == 1
+
+
+def test_query_parallel_skips_empty_response(llm):
+    llm.route("empty", lambda attempt, request: _answer(""))
+    llm.route("good", lambda attempt, request: _answer("GOOD"))
+
+    answer = tg.query_parallel(
+        _candidates(
+            (_endpoint(llm, "empty"), "K", "m1"),
+            (_endpoint(llm, "good"), "K", "m2"),
+        ),
+        "P",
+        "C",
+        5,
+        0,
+        0.01,
+    )
+
+    assert answer == "GOOD"
 
 
 def test_query_parallel_aggregates_all_failures(llm):
