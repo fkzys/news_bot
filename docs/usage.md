@@ -51,7 +51,7 @@ Under systemd the units load secrets from `EnvironmentFile`s (mode 600): `/etc/t
 
 `--chat`, `--llm-endpoint`, `--llm-model`, and `--llm-api-key` are repeatable. Their environment variables take a comma-separated list; flags add to that list.
 
-`--llm-endpoint` and `--llm-model` also accept `[..]` groups. A group pairs with one group on the other side, so `--llm-endpoint "[a,b],c" --llm-model "m1,m2"` sends `m1` to `a` and `b`, and `m2` to `c`; writing `--llm-model "[m1,m2],m3"` against `--llm-endpoint "a,b"` is equivalent. Unbracketed values are groups of one, group counts must match, and a single group on one side is applied to every group on the other (so one model still reaches all endpoints). `--llm-all-models` ignores grouping and builds the Cartesian product.
+`--llm-endpoint` and `--llm-model` also accept `[..]` groups. A group pairs with one group on the other side, so `--llm-endpoint "[a,b],c" --llm-model "m1,m2"` sends `m1` to `a` and `b`, and `m2` to `c`; writing `--llm-model "[m1,m2],m3"` against `--llm-endpoint "a,b"` is equivalent. Unbracketed values are groups of one and group counts must match. A bracketed group of several values is a unit that receives every group on the other side, and one model still covers every endpoint; one endpoint with several unbracketed models stays an error, so use `--llm-all-models` for that. `--llm-all-models` ignores grouping and builds the Cartesian product. Paired candidates keep the order they were written in; `--llm-priority` only reorders `--llm-all-models`.
 
 A model entry may be a JSON object that sets its thinking level: `--llm-model '[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"]'`. `effort` is sent as `reasoning_effort` in the chat completions request; `--llm-effort` / `TELEGRAM_GET_LLM_EFFORT` sets the default for models that do not specify one, and `"effort": ""` opts a single model out of that default.
 
@@ -121,7 +121,7 @@ Wrap values in `[..]` to pair groups instead of single values. A group pairs wit
 --llm-endpoint "[a,b],c"     --llm-model "m1,[m2,m3]"   # m1 on a and b, m2 and m3 on c
 ```
 
-Group counts must match; a single group on one side is applied to all groups on the other, so `--llm-model m` still covers every endpoint. `--llm-all-models` ignores grouping and builds the Cartesian product. API keys are unaffected: one key covers all endpoints, otherwise the Nth key still pairs with the Nth endpoint.
+Group counts must match. A bracketed group of several values is a unit that receives every group on the other side, so `--llm-model m` still covers every endpoint while `--llm-endpoint "[a,b]" --llm-model "m1,m2"` tries both models on both endpoints. Without brackets, one endpoint with several models is still an error; use `--llm-all-models` instead. Paired candidates are tried in the order they were written; `--llm-priority` only reorders `--llm-all-models`, which ignores grouping and builds the Cartesian product. API keys are unaffected: one key covers all endpoints, otherwise the Nth key still pairs with the Nth endpoint, so a multi-provider list needs one key per provider.
 
 Model entries may be JSON objects with a `"model"` and an optional `"effort"`: `'[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"]'`. `effort` is sent as `reasoning_effort` (an OpenAI-compatible field that providers pass through or reject as bad input). `--llm-effort` sets the default for plain entries, and `"effort": ""` turns it off for one model.
 
@@ -211,13 +211,13 @@ telegram_get.py --api-id 123 --api-hash abc --session-string "..." \
     --bot-url http://127.0.0.1:8787/publish --bot-publish-token "$PUBLISH_TOKEN"
 ```
 
-Two endpoints, a strong model with a high thinking level on the first and a cheap fallback on the second:
+Two endpoints, a strong model with a high thinking level on the first and a cheap fallback on the second. Each provider gets its own key:
 
 ```bash
 telegram_get.py ... --chat @channel --llm-prompt "Summarise the news" \
     --llm-endpoint https://api.openai.com/v1 --llm-endpoint https://openrouter.ai/api/v1 \
     --llm-model '{"model": "gpt-5", "effort": "high"},deepseek/deepseek-chat' \
-    --llm-api-key "$OPENAI_KEY"
+    --llm-api-key "$OPENAI_KEY" --llm-api-key "$OPENROUTER_KEY"
 ```
 
 ### Publish directly

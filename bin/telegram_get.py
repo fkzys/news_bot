@@ -117,10 +117,11 @@ Examples:
       --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini \\
       --llm-endpoint https://openrouter.ai/api/v1 --llm-model deepseek/deepseek-chat
 
-  # Two models on one endpoint, one model on another; think harder on the first
-  %(prog)s ... --llm-prompt "Summarise" --llm-api-key "$KEY" \\
+  # Two providers, one key each, and a thinking level for the strong model
+  %(prog)s ... --llm-prompt "Summarise" \\
       --llm-endpoint https://api.openai.com/v1 --llm-endpoint https://openrouter.ai/api/v1 \\
-      --llm-model '[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"],deepseek/deepseek-chat'
+      --llm-model '[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"],deepseek/deepseek-chat' \\
+      --llm-api-key "$OPENAI_KEY" --llm-api-key "$OPENROUTER_KEY"
 
   # Query every candidate at once and take the first answer
   %(prog)s ... --chat @ch --llm-mode parallel --llm-prompt "Summarise the news" \\
@@ -132,9 +133,11 @@ Nth key pairs with the Nth --llm-endpoint. Models pair the same way; pass
 --llm-all-models to try every model on every endpoint instead.
 
 Brackets group values for pairing: "[a,b],c" with "m1,m2" sends m1 to a and b
-and m2 to c. An unbracketed value is a group of its own, and a single group on
-one side is applied to every group on the other. Model entries may be JSON
-objects with an "effort" thinking level; --llm-effort sets the default.
+and m2 to c. An unbracketed value is a group of its own, and a bracketed group
+of several values receives every group on the other side; a single model still
+covers every endpoint. One endpoint with several unbracketed models stays an
+error - use --llm-all-models for that. Model entries may be JSON objects with an
+"effort" thinking level; --llm-effort sets the default.
 
 Media markers are opt-in: --media yes marks every attachment, --media <type>
 enables only that type (comma-separated for several), and the default is no.
@@ -604,14 +607,16 @@ def chat_completions_url(endpoint: str) -> str:
 
 
 def split_top_level(text: str) -> list[str]:
-    """Split on commas outside [], {} and quotes.
+    """Split on commas outside [], {} and JSON strings.
 
     Grouping with [] is how endpoint and model lists are paired: a bracketed
     group pairs with one group on the other side, while an unbracketed value is
-    a group of its own.
+    a group of its own. Quotes only matter inside {}, so an apostrophe in a
+    plain model name or URL is just a character.
     """
     parts: list[str] = []
     current: list[str] = []
+    braces = 0
     depth = 0
     quote: Optional[str] = None
     escaped = False
@@ -627,22 +632,24 @@ def split_top_level(text: str) -> list[str]:
             elif char == quote:
                 quote = None
             continue
-        if char in "\"'":
-            quote = char
-            current.append(char)
-            continue
-        if char in "[{":
+        if char == "{" or char == "[":
             depth += 1
-        elif char in "]}":
+            if char == "{":
+                braces += 1
+        elif char == "}" or char == "]":
             depth -= 1
-            if depth < 0:
+            if char == "}":
+                braces -= 1
+            if depth < 0 or braces < 0:
                 raise ValueError(f"unbalanced brackets in {text!r}")
+        elif char in "\"'" and braces > 0:
+            quote = char
         elif char == "," and depth == 0:
             parts.append("".join(current))
             current = []
             continue
         current.append(char)
-    if depth != 0 or quote is not None:
+    if depth != 0 or braces != 0 or quote is not None:
         raise ValueError(f"unbalanced brackets or quotes in {text!r}")
     parts.append("".join(current))
     return [part.strip() for part in parts if part.strip()]
@@ -691,9 +698,16 @@ def parse_model_spec(text: str) -> ModelSpec:
 
 
 def _unquote(text: str) -> str:
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
-        return text[1:-1]
-    return text
+    """Strip matching outer quotes; JSON double quotes are unescaped."""
+    if len(text) < 2 or text[0] != text[-1] or text[0] not in "\"'":
+        return text
+    if text[0] == '"':
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            return text[1:-1]
+        return value if isinstance(value, str) else text[1:-1]
+    return text[1:-1]
 
 
 def _parse_groups(
@@ -768,19 +782,22 @@ def pair_groups(
 ) -> list[tuple[list, list[ModelSpec]]]:
     """Pair endpoint groups with model groups.
 
-    Equal counts pair by position. A single group on either side is applied to
-    every group on the other side, so one model still reaches all endpoints.
+    Equal counts pair by position. A bracketed group of several values is a
+    unit that receives every group on the other side, and a single model still
+    covers every endpoint. Without brackets, one endpoint and several models
+    stays an error; --llm-all-models is the way to run that.
     """
     if len(endpoint_groups) == len(model_groups):
         return list(zip(endpoint_groups, model_groups))
-    if len(endpoint_groups) == 1:
+    if len(endpoint_groups) == 1 and len(endpoint_groups[0]) > 1:
         return [(endpoint_groups[0], models) for models in model_groups]
     if len(model_groups) == 1:
         return [(endpoints, model_groups[0]) for endpoints in endpoint_groups]
     raise ValueError(
         f"--llm-model must be given once or once per --llm-endpoint; got "
         f"{len(endpoint_groups)} endpoint group(s) and {len(model_groups)} "
-        "model group(s) - group values with [..] so the counts match"
+        "model group(s) - group values with [..] so the counts match "
+        "(or use --llm-all-models)"
     )
 
 

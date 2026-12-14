@@ -228,7 +228,12 @@ def test_split_top_level_keeps_groups_intact():
     ]
 
 
-@pytest.mark.parametrize("value", ["[a,b", "a]", "'a"])
+def test_split_top_level_ignores_quotes_outside_objects():
+    assert tg.split_top_level("http://h/it's,v1") == ["http://h/it's", "v1"]
+    assert tg.split_top_level("don't,panic") == ["don't", "panic"]
+
+
+@pytest.mark.parametrize("value", ["[a,b", "a]", '{"model": "m1}'])
 def test_split_top_level_rejects_unbalanced_values(value):
     with pytest.raises(ValueError):
         tg.split_top_level(value)
@@ -254,6 +259,10 @@ def test_parse_model_spec_reads_effort():
     assert tg.parse_model_spec("m") == tg.ModelSpec("m", None)
     assert tg.parse_model_spec('{"model": "m", "effort": "low"}') == tg.ModelSpec("m", "low")
     assert tg.parse_model_spec('{"model": "m", "effort": null}') == tg.ModelSpec("m", "")
+
+
+def test_parse_model_groups_unescapes_quoted_names():
+    assert tg.parse_model_groups(['["a\\"b"]']) == [[tg.ModelSpec('a"b')]]
 
 
 @pytest.mark.parametrize(
@@ -352,6 +361,24 @@ def test_single_endpoint_group_reaches_every_model_group():
     ]
 
 
+def test_single_model_group_reaches_every_endpoint_group():
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["k"], ["[m1,m2]"]
+    )
+
+    assert _pairs(candidates) == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://a/v1/chat/completions", "m2"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m2"),
+    ]
+
+
+def test_ungrouped_single_endpoint_keeps_model_count_error():
+    with pytest.raises(ValueError, match="once per --llm-endpoint"):
+        _build(["https://a/v1"], ["k"], ["m1", "m2"])
+
+
 def test_group_counts_must_match():
     with pytest.raises(ValueError, match="group"):
         _build(
@@ -388,7 +415,8 @@ def test_all_models_ignores_grouping():
 
 def test_model_effort_overrides_default():
     candidates = _build(
-        ["https://a/v1"], ["k"], ['{"model": "m1", "effort": "low"},m2'],
+        ["https://a/v1"], ["k"],
+        ['[{"model": "m1", "effort": "low"}, "m2"]'],
         effort="high",
     )
 
