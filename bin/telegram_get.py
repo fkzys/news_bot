@@ -611,8 +611,8 @@ def split_top_level(text: str) -> list[str]:
 
     Grouping with [] is how endpoint and model lists are paired: a bracketed
     group pairs with one group on the other side, while an unbracketed value is
-    a group of its own. Quotes only matter inside {}, so an apostrophe in a
-    plain model name or URL is just a character.
+    a group of its own. Only JSON double quotes inside {} delimit a string, so
+    an apostrophe in a plain model name or URL is just a character.
     """
     parts: list[str] = []
     current: list[str] = []
@@ -642,7 +642,7 @@ def split_top_level(text: str) -> list[str]:
                 braces -= 1
             if depth < 0 or braces < 0:
                 raise ValueError(f"unbalanced brackets in {text!r}")
-        elif char in "\"'" and braces > 0:
+        elif char == '"' and braces > 0:
             quote = char
         elif char == "," and depth == 0:
             parts.append("".join(current))
@@ -698,16 +698,18 @@ def parse_model_spec(text: str) -> ModelSpec:
 
 
 def _unquote(text: str) -> str:
-    """Strip matching outer quotes; JSON double quotes are unescaped."""
-    if len(text) < 2 or text[0] != text[-1] or text[0] not in "\"'":
+    """Strip matching JSON double quotes; single quotes are left literal.
+
+    Only double quotes are JSON syntax, so a quoted value is decoded with
+    json.loads (escapes included) while 'name' keeps its quotes.
+    """
+    if len(text) < 2 or text[0] != text[-1] or text[0] != '"':
         return text
-    if text[0] == '"':
-        try:
-            value = json.loads(text)
-        except json.JSONDecodeError:
-            return text[1:-1]
-        return value if isinstance(value, str) else text[1:-1]
-    return text[1:-1]
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return text[1:-1]
+    return value if isinstance(value, str) else text[1:-1]
 
 
 def _parse_groups(

@@ -265,6 +265,10 @@ def test_parse_model_groups_unescapes_quoted_names():
     assert tg.parse_model_groups(['["a\\"b"]']) == [[tg.ModelSpec('a"b')]]
 
 
+def test_single_quotes_are_literal():
+    assert tg.parse_model_groups(["['m1']"]) == [[tg.ModelSpec("'m1'")]]
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -931,6 +935,44 @@ def test_query_fallback_forwards_model_effort(llm, capsys):
     tg.query_fallback(candidates, "P", "C", 5, 0, 1)
 
     assert llm.requests[0]["body"]["reasoning_effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    ("model", "extra", "expected"),
+    [
+        ('{"model": "m1", "effort": "high"}', [], "high"),
+        ('{"model": "m1", "effort": ""}', ["--llm-effort", "high"], None),
+        ("m1", ["--llm-effort", "low"], "low"),
+    ],
+)
+def test_main_puts_effort_in_request_payload(
+    monkeypatch, capsys, llm, model, extra, expected
+):
+    llm.route("answer", lambda attempt, request: _answer("SUMMARY"))
+
+    async def fake_async(args, tz, start, end):
+        print("FETCHED")
+
+    monkeypatch.setattr(tg, "async_main", fake_async)
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a", "--llm-prompt", "P",
+            "--llm-endpoint", llm.url("answer"),
+            "--llm-model", model,
+            "--llm-api-key", "k",
+            *extra,
+        ],
+    )
+
+    tg.main()
+
+    body = llm.requests[0]["body"]
+    if expected is None:
+        assert "reasoning_effort" not in body
+    else:
+        assert body["reasoning_effort"] == expected
 
 
 @pytest.mark.parametrize("content", [None, "", "  \n\t "])
