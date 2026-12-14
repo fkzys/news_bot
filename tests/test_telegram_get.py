@@ -205,20 +205,90 @@ def test_chat_completions_url(endpoint, expected):
     assert tg.chat_completions_url(endpoint) == expected
 
 
-def test_models_pair_with_endpoints():
-    candidates = tg.build_candidates(
-        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "model"
+def _build(endpoints, keys, models, priority="model", all_models=False, effort=None):
+    return tg.build_candidates(
+        tg.parse_endpoint_groups(endpoints),
+        keys,
+        tg.parse_model_groups(models),
+        priority,
+        all_models,
+        effort,
     )
 
-    assert [(c.endpoint, c.model) for c in candidates] == [
+
+def _pairs(candidates):
+    return [(c.endpoint, c.model) for c in candidates]
+
+
+def test_split_top_level_keeps_groups_intact():
+    assert tg.split_top_level("a, b") == ["a", "b"]
+    assert tg.split_top_level("[a,b],c") == ["[a,b]", "c"]
+    assert tg.split_top_level('[{"model": "m1", "effort": "high"}, "m2"]') == [
+        '[{"model": "m1", "effort": "high"}, "m2"]'
+    ]
+
+
+@pytest.mark.parametrize("value", ["[a,b", "a]", "'a"])
+def test_split_top_level_rejects_unbalanced_values(value):
+    with pytest.raises(ValueError):
+        tg.split_top_level(value)
+
+
+def test_parse_endpoint_groups_splits_brackets():
+    assert tg.parse_endpoint_groups(["[https://a/v1,https://b/v1],https://c/v1"]) == [
+        ["https://a/v1", "https://b/v1"],
+        ["https://c/v1"],
+    ]
+
+
+def test_parse_model_groups_accepts_objects_and_groups():
+    groups = tg.parse_model_groups(['[{"model": "m1", "effort": "high"}, "m2"],m3'])
+
+    assert groups == [
+        [tg.ModelSpec("m1", "high"), tg.ModelSpec("m2")],
+        [tg.ModelSpec("m3")],
+    ]
+
+
+def test_parse_model_spec_reads_effort():
+    assert tg.parse_model_spec("m") == tg.ModelSpec("m", None)
+    assert tg.parse_model_spec('{"model": "m", "effort": "low"}') == tg.ModelSpec("m", "low")
+    assert tg.parse_model_spec('{"model": "m", "effort": null}') == tg.ModelSpec("m", "")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '{"effort": "low"}',
+        '{"model": "m", "reasoning": "high"}',
+        '{"model": "m", "effort": 3}',
+        '{"model": "m"',
+    ],
+)
+def test_parse_model_spec_rejects_invalid_objects(value):
+    with pytest.raises(ValueError):
+        tg.parse_model_spec(value)
+
+
+def test_parse_endpoint_groups_rejects_objects():
+    with pytest.raises(ValueError, match="valid endpoint"):
+        tg.parse_endpoint_groups(['{"url": "https://a/v1"}'])
+
+
+def test_models_pair_with_endpoints():
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"]
+    )
+
+    assert _pairs(candidates) == [
         ("https://a/v1/chat/completions", "m1"),
         ("https://b/v1/chat/completions", "m2"),
     ]
 
 
 def test_single_model_is_reused_for_every_endpoint():
-    candidates = tg.build_candidates(
-        ["https://a/v1", "https://b/v1"], ["k"], ["m"], "model"
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m"]
     )
 
     assert [c.model for c in candidates] == ["m", "m"]
@@ -226,18 +296,119 @@ def test_single_model_is_reused_for_every_endpoint():
 
 def test_model_count_must_match_endpoints():
     with pytest.raises(ValueError, match="once per --llm-endpoint"):
-        tg.build_candidates(
-            ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2", "m3"], "model"
+        _build(
+            ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2", "m3"]
         )
 
 
-def test_model_priority_keeps_endpoint_then_model():
-    candidates = tg.build_candidates(
-        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "model",
-        all_models=True,
+def test_grouped_endpoints_pair_with_models():
+    candidates = _build(
+        ["[https://a/v1,https://b/v1],https://c/v1"], ["k"], ["m1", "m2"]
     )
 
-    assert [(c.endpoint, c.model) for c in candidates] == [
+    assert _pairs(candidates) == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://c/v1/chat/completions", "m2"),
+    ]
+
+
+def test_grouped_models_pair_with_endpoints():
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1,[m2,m3]"]
+    )
+
+    assert _pairs(candidates) == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m2"),
+        ("https://b/v1/chat/completions", "m3"),
+    ]
+
+
+def test_grouped_values_pair_by_position():
+    candidates = _build(
+        ["[https://a/v1,https://b/v1],https://c/v1"], ["k"],
+        ["m1,[m2,m3]"],
+    )
+
+    assert _pairs(candidates) == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://c/v1/chat/completions", "m2"),
+        ("https://c/v1/chat/completions", "m3"),
+    ]
+
+
+def test_single_endpoint_group_reaches_every_model_group():
+    candidates = _build(
+        ["[https://a/v1,https://b/v1]"], ["k"], ["m1,m2"]
+    )
+
+    assert _pairs(candidates) == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://a/v1/chat/completions", "m2"),
+        ("https://b/v1/chat/completions", "m2"),
+    ]
+
+
+def test_group_counts_must_match():
+    with pytest.raises(ValueError, match="group"):
+        _build(
+            ["[https://a/v1,https://b/v1],https://c/v1"], ["k"],
+            ["[m1,m2],[m3,m4],[m5,m6]"],
+        )
+
+
+def test_keys_follow_flat_endpoint_order():
+    candidates = _build(
+        ["[https://a/v1,https://b/v1],https://c/v1"], ["k1", "k2", "k3"],
+        ["m1,m2"],
+    )
+
+    assert [(c.endpoint, c.api_key) for c in candidates] == [
+        ("https://a/v1/chat/completions", "k1"),
+        ("https://b/v1/chat/completions", "k2"),
+        ("https://c/v1/chat/completions", "k3"),
+    ]
+
+
+def test_all_models_ignores_grouping():
+    candidates = _build(
+        ["[https://a/v1,https://b/v1]"], ["k"], ["[m1,m2]"], all_models=True
+    )
+
+    assert _pairs(candidates) == [
+        ("https://a/v1/chat/completions", "m1"),
+        ("https://a/v1/chat/completions", "m2"),
+        ("https://b/v1/chat/completions", "m1"),
+        ("https://b/v1/chat/completions", "m2"),
+    ]
+
+
+def test_model_effort_overrides_default():
+    candidates = _build(
+        ["https://a/v1"], ["k"], ['{"model": "m1", "effort": "low"},m2'],
+        effort="high",
+    )
+
+    assert [c.effort for c in candidates] == ["low", "high"]
+
+
+def test_model_effort_can_opt_out_of_default():
+    candidates = _build(
+        ["https://a/v1"], ["k"], ['{"model": "m1", "effort": ""}'], effort="high"
+    )
+
+    assert candidates[0].effort is None
+
+
+def test_model_priority_keeps_endpoint_then_model():
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], all_models=True
+    )
+
+    assert _pairs(candidates) == [
         ("https://a/v1/chat/completions", "m1"),
         ("https://a/v1/chat/completions", "m2"),
         ("https://b/v1/chat/completions", "m1"),
@@ -246,12 +417,12 @@ def test_model_priority_keeps_endpoint_then_model():
 
 
 def test_endpoint_priority_keeps_model_then_endpoint():
-    candidates = tg.build_candidates(
+    candidates = _build(
         ["https://a/v1", "https://b/v1"], ["k"], ["m1", "m2"], "endpoint",
         all_models=True,
     )
 
-    assert [(c.endpoint, c.model) for c in candidates] == [
+    assert _pairs(candidates) == [
         ("https://a/v1/chat/completions", "m1"),
         ("https://b/v1/chat/completions", "m1"),
         ("https://a/v1/chat/completions", "m2"),
@@ -260,16 +431,16 @@ def test_endpoint_priority_keeps_model_then_endpoint():
 
 
 def test_single_key_is_reused_for_every_endpoint():
-    candidates = tg.build_candidates(
-        ["https://a/v1", "https://b/v1"], ["only"], ["m"], "model"
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["only"], ["m"]
     )
 
     assert [c.api_key for c in candidates] == ["only", "only"]
 
 
 def test_keys_pair_with_endpoints():
-    candidates = tg.build_candidates(
-        ["https://a/v1", "https://b/v1"], ["k1", "k2"], ["m"], "model"
+    candidates = _build(
+        ["https://a/v1", "https://b/v1"], ["k1", "k2"], ["m"]
     )
 
     assert [c.api_key for c in candidates] == ["k1", "k2"]
@@ -277,9 +448,10 @@ def test_keys_pair_with_endpoints():
 
 def test_key_count_must_match_endpoints():
     with pytest.raises(ValueError, match="once per --llm-endpoint"):
-        tg.build_candidates(
-            ["https://a/v1", "https://b/v1"], ["k1", "k2", "k3"], ["m"], "model"
+        _build(
+            ["https://a/v1", "https://b/v1"], ["k1", "k2", "k3"], ["m"]
         )
+
 
 
 def test_parse_naive_datetime_accepts_supported_formats():
@@ -706,6 +878,33 @@ def test_query_llm_posts_openai_payload(llm):
     ]
 
 
+def test_query_llm_sends_reasoning_effort(llm):
+    llm.route("effort", lambda attempt, request: _answer("ANSWER"))
+
+    tg.query_llm(
+        _endpoint(llm, "effort"), "KEY", "MODEL", "PROMPT", "CONTENT", 5, "high"
+    )
+
+    assert llm.requests[0]["body"]["reasoning_effort"] == "high"
+
+
+def test_query_llm_omits_empty_reasoning_effort(llm):
+    llm.route("none", lambda attempt, request: _answer("ANSWER"))
+
+    tg.query_llm(_endpoint(llm, "none"), "KEY", "MODEL", "PROMPT", "CONTENT", 5, "")
+
+    assert "reasoning_effort" not in llm.requests[0]["body"]
+
+
+def test_query_fallback_forwards_model_effort(llm, capsys):
+    llm.route("ok", lambda attempt, request: _answer("A"))
+    candidates = [tg.Candidate(_endpoint(llm, "ok"), "K", "M", "low")]
+
+    tg.query_fallback(candidates, "P", "C", 5, 0, 1)
+
+    assert llm.requests[0]["body"]["reasoning_effort"] == "low"
+
+
 @pytest.mark.parametrize("content", [None, "", "  \n\t "])
 def test_query_llm_rejects_empty_content(llm, content):
     llm.route(
@@ -1088,6 +1287,7 @@ def test_parser_reads_option_env(monkeypatch):
     monkeypatch.setenv("TELEGRAM_GET_START", "2026-11-20-10:00")
     monkeypatch.setenv("TELEGRAM_GET_LLM_ENDPOINT", "https://a/v1,https://b/v1")
     monkeypatch.setenv("TELEGRAM_GET_LLM_MODEL", "m1,m2")
+    monkeypatch.setenv("TELEGRAM_GET_LLM_EFFORT", "medium")
     monkeypatch.setenv("TELEGRAM_GET_LLM_PROMPT", "Summarise")
     monkeypatch.setenv("TELEGRAM_GET_LLM_MODE", "parallel")
     monkeypatch.setenv("TELEGRAM_GET_LLM_ALL_MODELS", "1")
@@ -1106,12 +1306,27 @@ def test_parser_reads_option_env(monkeypatch):
     assert args.start == "2026-11-20-10:00"
     assert args.llm_endpoint == ["https://a/v1", "https://b/v1"]
     assert args.llm_model == ["m1", "m2"]
+    assert args.llm_effort == "medium"
     assert args.llm_prompt == "Summarise"
     assert args.llm_mode == "parallel"
     assert args.llm_all_models is True
     assert args.llm_retries == 2
     assert args.llm_timeout == 7.0
     assert args.bot_url == "http://bot/publish"
+
+
+def test_parser_reads_grouped_llm_env(monkeypatch):
+    monkeypatch.setenv(
+        "TELEGRAM_GET_LLM_ENDPOINT", "[https://a/v1,https://b/v1],https://c/v1"
+    )
+    monkeypatch.setenv(
+        "TELEGRAM_GET_LLM_MODEL", '[{"model": "m1", "effort": "high"}],m2'
+    )
+
+    args = tg.build_parser().parse_args([])
+
+    assert args.llm_endpoint == ["[https://a/v1,https://b/v1]", "https://c/v1"]
+    assert args.llm_model == ['[{"model": "m1", "effort": "high"}]', "m2"]
 
 
 def test_cli_overrides_option_env(monkeypatch):
@@ -1287,6 +1502,7 @@ def test_main_help_lists_llm_options(monkeypatch, capsys):
         "--llm-endpoint",
         "--llm-api-key",
         "--llm-model",
+        "--llm-effort",
         "--llm-prompt",
         "--llm-mode",
         "--llm-priority",
@@ -1641,6 +1857,58 @@ def test_main_pairs_per_endpoint_models(monkeypatch, capsys, wiring):
         ("http://a/v1/chat/completions", "m1"),
         ("http://b/v1/chat/completions", "m2"),
     ]
+
+
+def test_main_pairs_grouped_models(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a", "--llm-prompt", "P",
+            "--llm-endpoint", "http://a/v1",
+            "--llm-endpoint", "http://b/v1",
+            "--llm-model", "[m1,m2],m3",
+            "--llm-api-key", "k",
+        ],
+    )
+
+    tg.main()
+
+    assert [(c.endpoint, c.model) for c in wiring["candidates"]] == [
+        ("http://a/v1/chat/completions", "m1"),
+        ("http://a/v1/chat/completions", "m2"),
+        ("http://b/v1/chat/completions", "m3"),
+    ]
+
+
+def test_main_applies_default_effort(monkeypatch, capsys, wiring):
+    _set_argv(
+        monkeypatch,
+        [
+            "--api-id", "1", "--api-hash", "h", "--session-string", "s",
+            "--chat", "@a", "--llm-prompt", "P",
+            "--llm-endpoint", "http://a/v1", "--llm-model", "m1",
+            "--llm-effort", "high",
+            "--llm-api-key", "k",
+        ],
+    )
+
+    tg.main()
+
+    assert [c.effort for c in wiring["candidates"]] == ["high"]
+
+
+def test_main_rejects_invalid_model_object(monkeypatch, capsys):
+    code = _run_main(
+        monkeypatch,
+        [
+            "--llm-prompt", "P", "--llm-endpoint", "http://a/v1",
+            "--llm-model", "{}", "--llm-api-key", "k",
+        ],
+    )
+
+    assert code == 2
+    assert "model object" in capsys.readouterr().err
 
 
 def test_main_splits_chat_values(monkeypatch, capsys, wiring):

@@ -56,6 +56,18 @@ def env_list(name: str, sep: str = ",") -> Optional[list[str]]:
     return [item.strip() for item in value.split(sep) if item.strip()]
 
 
+def env_groups(name: str) -> Optional[list[str]]:
+    """Like env_list, but keeps [..] groups and JSON objects intact."""
+    value = os.environ.get(name)
+    if not value:
+        return None
+    try:
+        return split_top_level(value)
+    except ValueError:
+        # Leave the malformed value intact; main() reports it as a parser error.
+        return [value.strip()]
+
+
 def env_flag(name: str) -> bool:
     value = os.environ.get(name)
     return bool(value) and value.strip().lower() in ("1", "true", "yes", "on")
@@ -105,6 +117,11 @@ Examples:
       --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini \\
       --llm-endpoint https://openrouter.ai/api/v1 --llm-model deepseek/deepseek-chat
 
+  # Two models on one endpoint, one model on another; think harder on the first
+  %(prog)s ... --llm-prompt "Summarise" --llm-api-key "$KEY" \\
+      --llm-endpoint https://api.openai.com/v1 --llm-endpoint https://openrouter.ai/api/v1 \\
+      --llm-model '[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"],deepseek/deepseek-chat'
+
   # Query every candidate at once and take the first answer
   %(prog)s ... --chat @ch --llm-mode parallel --llm-prompt "Summarise the news" \\
       --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini
@@ -113,6 +130,11 @@ LLM keys come from TELEGRAM_GET_LLM_KEY (comma-separated); --llm-api-key flags
 are appended to that list. One key is reused for all endpoints, otherwise the
 Nth key pairs with the Nth --llm-endpoint. Models pair the same way; pass
 --llm-all-models to try every model on every endpoint instead.
+
+Brackets group values for pairing: "[a,b],c" with "m1,m2" sends m1 to a and b
+and m2 to c. An unbracketed value is a group of its own, and a single group on
+one side is applied to every group on the other. Model entries may be JSON
+objects with an "effort" thinking level; --llm-effort sets the default.
 
 Media markers are opt-in: --media yes marks every attachment, --media <type>
 enables only that type (comma-separated for several), and the default is no.
@@ -209,9 +231,10 @@ Media is never downloaded; the marker is what the LLM receives.
     llm = parser.add_argument_group("LLM")
     llm.add_argument(
         "--llm-endpoint", action="append", metavar="URL",
-        default=env_list("TELEGRAM_GET_LLM_ENDPOINT"),
+        default=env_groups("TELEGRAM_GET_LLM_ENDPOINT"),
         help="Base URL (e.g. https://api.openai.com/v1) or full chat completions URL; "
-             "repeatable, tried in order (env: TELEGRAM_GET_LLM_ENDPOINT)",
+             "repeatable, tried in order; group endpoints with [..] to pair them "
+             "with model groups (env: TELEGRAM_GET_LLM_ENDPOINT)",
     )
     llm.add_argument(
         "--llm-api-key", action="append", metavar="KEY",
@@ -221,9 +244,19 @@ Media is never downloaded; the marker is what the LLM receives.
     )
     llm.add_argument(
         "--llm-model", action="append", metavar="MODEL",
-        default=env_list("TELEGRAM_GET_LLM_MODEL"),
+        default=env_groups("TELEGRAM_GET_LLM_MODEL"),
         help="Model name; one model for all endpoints or one per --llm-endpoint, "
-             "paired in order (env: TELEGRAM_GET_LLM_MODEL, comma-separated)",
+             "paired in order; group models with [..] and set a thinking level "
+             'with {"model": ..., "effort": ...} '
+             "(env: TELEGRAM_GET_LLM_MODEL, comma-separated)",
+    )
+    llm.add_argument(
+        "--llm-effort", metavar="LEVEL",
+        default=env("TELEGRAM_GET_LLM_EFFORT"),
+        help="Default thinking level for every model, sent as reasoning_effort "
+             "(e.g. low, medium, high); a model object's \"effort\" overrides "
+             'it, and "effort": "" opts that model out '
+             "(env: TELEGRAM_GET_LLM_EFFORT)",
     )
     llm.add_argument(
         "--llm-all-models", action="store_true",
@@ -570,6 +603,142 @@ def chat_completions_url(endpoint: str) -> str:
     return base if base.endswith("/chat/completions") else f"{base}/chat/completions"
 
 
+def split_top_level(text: str) -> list[str]:
+    """Split on commas outside [], {} and quotes.
+
+    Grouping with [] is how endpoint and model lists are paired: a bracketed
+    group pairs with one group on the other side, while an unbracketed value is
+    a group of its own.
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quote: Optional[str] = None
+    escaped = False
+    for char in text:
+        if escaped:
+            current.append(char)
+            escaped = False
+            continue
+        if quote is not None:
+            current.append(char)
+            if char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            current.append(char)
+            continue
+        if char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError(f"unbalanced brackets in {text!r}")
+        elif char == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    if depth != 0 or quote is not None:
+        raise ValueError(f"unbalanced brackets or quotes in {text!r}")
+    parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+class ModelSpec(NamedTuple):
+    """A model and its thinking level.
+
+    ``effort`` is None when the model inherits --llm-effort, and an empty
+    string when it explicitly opts out of a default.
+    """
+
+    name: str
+    effort: Optional[str] = None
+
+
+def parse_model_spec(text: str) -> ModelSpec:
+    """Parse a model name or a {"model": ..., "effort": ...} JSON object."""
+    if not text.startswith("{"):
+        return ModelSpec(text)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid model object {text!r}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"model object {text!r} must be a JSON object")
+    unknown = sorted(set(data) - {"model", "effort"})
+    if unknown:
+        raise ValueError(
+            f"unknown key(s) {', '.join(unknown)} in model object {text!r}; "
+            'expected "model" and "effort"'
+        )
+    name = data.get("model")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f'model object {text!r} needs a non-empty "model"')
+    if "effort" in data:
+        effort = data["effort"]
+        if effort is None:
+            effort = ""
+        elif not isinstance(effort, str):
+            raise ValueError(f'"effort" in model object {text!r} must be a string')
+        effort = effort.strip()
+    else:
+        effort = None
+    return ModelSpec(name.strip(), effort)
+
+
+def _unquote(text: str) -> str:
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1]
+    return text
+
+
+def _parse_groups(
+    values: list[str],
+    item_parser,
+    option: str,
+) -> list[list]:
+    """Split option values into groups of parsed items."""
+    groups: list[list] = []
+    for value in values:
+        for item in split_top_level(value):
+            if not item.startswith("["):
+                if item.endswith("]"):
+                    raise ValueError(f"unbalanced group {item!r} in {option}")
+                groups.append([item_parser(_unquote(item))])
+                continue
+            if not item.endswith("]"):
+                raise ValueError(f"unbalanced group {item!r} in {option}")
+            members = split_top_level(item[1:-1])
+            if not members:
+                raise ValueError(f"empty group '[]' in {option}")
+            if any(member.startswith("[") for member in members):
+                raise ValueError(f"nested groups are not supported in {option}")
+            groups.append([item_parser(_unquote(member)) for member in members])
+    return groups
+
+
+def parse_endpoint_groups(values: list[str]) -> list[list[str]]:
+    """Parse --llm-endpoint values into groups; endpoints are plain strings."""
+
+    def endpoint(value: str) -> str:
+        if value.startswith("{"):
+            raise ValueError(
+                f"{value!r} is not a valid endpoint; only --llm-model takes objects"
+            )
+        return value
+
+    return _parse_groups(values, endpoint, "--llm-endpoint")
+
+
+def parse_model_groups(values: list[str]) -> list[list[ModelSpec]]:
+    """Parse --llm-model values into groups of ModelSpec."""
+    return _parse_groups(values, parse_model_spec, "--llm-model")
+
+
 DEFAULT_LLM_RETRIES = 6
 MAX_RETRY_DELAY = 60.0
 
@@ -590,38 +759,76 @@ class Candidate(NamedTuple):
     endpoint: str
     api_key: str
     model: str
+    effort: Optional[str] = None
+
+
+def pair_groups(
+    endpoint_groups: list[list],
+    model_groups: list[list[ModelSpec]],
+) -> list[tuple[list, list[ModelSpec]]]:
+    """Pair endpoint groups with model groups.
+
+    Equal counts pair by position. A single group on either side is applied to
+    every group on the other side, so one model still reaches all endpoints.
+    """
+    if len(endpoint_groups) == len(model_groups):
+        return list(zip(endpoint_groups, model_groups))
+    if len(endpoint_groups) == 1:
+        return [(endpoint_groups[0], models) for models in model_groups]
+    if len(model_groups) == 1:
+        return [(endpoints, model_groups[0]) for endpoints in endpoint_groups]
+    raise ValueError(
+        f"--llm-model must be given once or once per --llm-endpoint; got "
+        f"{len(endpoint_groups)} endpoint group(s) and {len(model_groups)} "
+        "model group(s) - group values with [..] so the counts match"
+    )
 
 
 def build_candidates(
-    endpoints: list[str],
+    endpoint_groups: list[list[str]],
     api_keys: list[str],
-    models: list[str],
+    model_groups: list[list[ModelSpec]],
     priority: str,
     all_models: bool = False,
+    default_effort: Optional[str] = None,
 ) -> list[Candidate]:
+    endpoints = [endpoint for group in endpoint_groups for endpoint in group]
+    models = [spec for group in model_groups for spec in group]
     if len(api_keys) == 1:
         api_keys = api_keys * len(endpoints)
     if len(api_keys) != len(endpoints):
         raise ValueError("--llm-api-key must be given once or once per --llm-endpoint")
+
+    # Keys pair with endpoints in flat order, so grouping does not affect them.
+    keys = iter(api_keys)
+    keyed_groups = [
+        [(chat_completions_url(endpoint), next(keys)) for endpoint in group]
+        for group in endpoint_groups
+    ]
+
+    def candidate(url: str, key: str, spec: ModelSpec) -> Candidate:
+        effort = spec.effort if spec.effort is not None else default_effort
+        return Candidate(url, key, spec.name, effort or None)
+
     if all_models:
+        flat = [unit for group in keyed_groups for unit in group]
         if priority == "endpoint":
             return [
-                Candidate(chat_completions_url(endpoint), api_key, model)
-                for model in models
-                for endpoint, api_key in zip(endpoints, api_keys)
+                candidate(url, key, spec)
+                for spec in models
+                for url, key in flat
             ]
         return [
-            Candidate(chat_completions_url(endpoint), api_key, model)
-            for endpoint, api_key in zip(endpoints, api_keys)
-            for model in models
+            candidate(url, key, spec)
+            for url, key in flat
+            for spec in models
         ]
-    if len(models) == 1:
-        models = models * len(endpoints)
-    if len(models) != len(endpoints):
-        raise ValueError("--llm-model must be given once or once per --llm-endpoint")
+
     return [
-        Candidate(chat_completions_url(endpoint), api_key, model)
-        for endpoint, api_key, model in zip(endpoints, api_keys, models)
+        candidate(url, key, spec)
+        for units, specs in pair_groups(keyed_groups, model_groups)
+        for url, key in units
+        for spec in specs
     ]
 
 
@@ -632,14 +839,21 @@ def query_llm(
     prompt: str,
     content: str,
     timeout: float,
+    effort: Optional[str] = None,
 ) -> str:
-    payload = json.dumps({
+    body: dict = {
         "model": model,
         "messages": [
             {"role": "system", "content": prompt},
             {"role": "user", "content": content},
         ],
-    }).encode("utf-8")
+    }
+    if effort:
+        # OpenAI-compatible thinking level; providers that do not support it
+        # ignore unknown fields or reject the request like any other bad input.
+        body["reasoning_effort"] = effort
+    payload = json.dumps(body).encode("utf-8")
+
     request = urllib.request.Request(
         endpoint,
         data=payload,
@@ -717,6 +931,7 @@ def query_fallback(
                 prompt,
                 content,
                 timeout,
+                candidate.effort,
             )
         except LLMError as exc:
             if index + 1 < len(candidates):
@@ -750,6 +965,7 @@ def query_parallel_once(
                 prompt,
                 content,
                 timeout,
+                candidate.effort,
             )
         except LLMError as exc:
             results.put((False, exc))
@@ -909,12 +1125,14 @@ def main() -> None:
     api_keys = args.llm_api_key or []
     mode = args.llm_mode or "fallback"
     priority = args.llm_priority or "model"
+    default_effort = args.llm_effort.strip() if args.llm_effort else None
     retry_delay = 5.0 if args.llm_retry_delay is None else args.llm_retry_delay
     timeout = 120.0 if args.llm_timeout is None else args.llm_timeout
     llm_requested = bool(
         endpoints
         or models
         or api_keys
+        or args.llm_effort
         or args.llm_prompt
         or args.llm_prompt_file
         or args.llm_mode
@@ -946,7 +1164,12 @@ def main() -> None:
             parser.error("--llm-timeout must be > 0")
         try:
             candidates = build_candidates(
-                endpoints, api_keys, models, priority, args.llm_all_models
+                parse_endpoint_groups(endpoints),
+                api_keys,
+                parse_model_groups(models),
+                priority,
+                args.llm_all_models,
+                default_effort,
             )
         except ValueError as exc:
             parser.error(str(exc))
