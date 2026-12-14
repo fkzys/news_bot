@@ -30,3 +30,13 @@ The timer's `OnCalendar` and the service instance's `<hours>` must describe the 
 ## Language
 
 `telegram_bot.py` localises its own messages with `--language` / `TELEGRAM_BOT_LANGUAGE` (`en` or `ru`, default `en`). The summary language comes from the LLM prompt passed to `telegram_get.py`.
+
+## LLM candidates
+
+Endpoints, models, and keys pair by position: one value is reused for every endpoint, otherwise the Nth value goes with the Nth endpoint. Keys ignore grouping and pair with endpoints in flat order, so a multi-provider list needs one key per provider.
+
+`[..]` groups pair values as a unit; an unbracketed value is a group of one. Group counts must match, except that a bracketed group of several values receives every group on the other side: `[a,b]` with `m1,m2` tries both models on both endpoints, and one model still covers every endpoint. Without brackets, one endpoint with several models is an error; `--llm-all-models` is the way to run that. It ignores grouping and builds the Cartesian product, and `--llm-priority` only reorders that product; paired candidates keep the order they were written in.
+
+Quotes are JSON syntax only: a double-quoted group member is decoded as a JSON string, single quotes are literal, and a comma inside a quoted name in a group (`["a,b"]`) still splits it.
+
+A model entry can be `{"model": "...", "effort": "..."}`. `effort` is sent as `reasoning_effort`, an OpenAI-compatible field that providers pass through or reject as bad input. `--llm-effort` is the default for plain entries; `"effort": ""` or `null` opts one model out.

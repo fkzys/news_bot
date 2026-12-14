@@ -49,11 +49,7 @@ Every flag has an environment-variable equivalent: `TELEGRAM_GET_*` for `telegra
 
 Under systemd the units load secrets from `EnvironmentFile`s (mode 600): `/etc/telegram_get.conf` and `/etc/news_bot.conf`. Under Podman they live in `/opt/news_bot/config/` or `~/.config/news_bot/`.
 
-`--chat`, `--llm-endpoint`, `--llm-model`, and `--llm-api-key` are repeatable. Their environment variables take a comma-separated list; flags add to that list.
-
-`--llm-endpoint` and `--llm-model` also accept `[..]` groups. A group pairs with one group on the other side, so `--llm-endpoint "[a,b],c" --llm-model "m1,m2"` sends `m1` to `a` and `b`, and `m2` to `c`; writing `--llm-model "[m1,m2],m3"` against `--llm-endpoint "a,b"` is equivalent. Unbracketed values are groups of one and group counts must match. A bracketed group of several values is a unit that receives every group on the other side, and one model still covers every endpoint; one endpoint with several unbracketed models stays an error, so use `--llm-all-models` for that. `--llm-all-models` ignores grouping and builds the Cartesian product. Paired candidates keep the order they were written in; `--llm-priority` only reorders `--llm-all-models`.
-
-A model entry may be a JSON object that sets its thinking level: `--llm-model '[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"]'`. `effort` is sent as `reasoning_effort` in the chat completions request; `--llm-effort` / `TELEGRAM_GET_LLM_EFFORT` sets the default for models that do not specify one, and `"effort": ""` opts a single model out of that default.
+`--chat`, `--llm-endpoint`, `--llm-model`, and `--llm-api-key` are repeatable. Their environment variables take a comma-separated list; flags add to that list. Endpoints and models accept `[..]` groups and per-model thinking levels in the same syntax everywhere; the rules are in [notes](notes.md#llm-candidates).
 
 For a multi-line prompt, point `--llm-prompt-file` / `TELEGRAM_GET_LLM_PROMPT_FILE` at a file. The file is read verbatim; `--llm-prompt` wins when both are set.
 
@@ -78,8 +74,8 @@ In a rootless Podman pod, a SOCKS proxy listening on the host's loopback is not 
 | `--human` / `--frame` | `TELEGRAM_GET_HUMAN` / `TELEGRAM_GET_FRAME` | Output style |
 | `--media` | `TELEGRAM_GET_MEDIA` | `no` (default), `yes`, or comma-separated media types; a type enables only itself |
 | `--generate-session` / `--list-channels` | `TELEGRAM_GET_GENERATE_SESSION` / `TELEGRAM_GET_LIST_CHANNELS` | One-shot modes |
-| `--llm-endpoint` | `TELEGRAM_GET_LLM_ENDPOINT` | Endpoint(s), comma-separated; `[..]` groups pair with model groups |
-| `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s), comma-separated; one model is reused for all endpoints, otherwise the Nth model pairs with the Nth endpoint; `[..]` groups pair with endpoint groups; `{"model": ..., "effort": ...}` sets a thinking level |
+| `--llm-endpoint` | `TELEGRAM_GET_LLM_ENDPOINT` | Endpoint(s), comma-separated, repeatable; `[..]` groups |
+| `--llm-model` | `TELEGRAM_GET_LLM_MODEL` | Model(s); one model or one per endpoint; `[..]` groups and `{"model": ..., "effort": ...}` objects |
 | `--llm-all-models` | `TELEGRAM_GET_LLM_ALL_MODELS` | Try every model on every endpoint instead of pairing models with endpoints |
 | `--llm-effort` | `TELEGRAM_GET_LLM_EFFORT` | Default thinking level sent as `reasoning_effort` (e.g. `low`, `medium`, `high`); per-model `effort` wins |
 | `--llm-prompt` | `TELEGRAM_GET_LLM_PROMPT` | System prompt; the fetched messages are the user message |
@@ -109,25 +105,25 @@ Media is never downloaded. The marker is what the LLM receives, so it knows a me
 
 #### LLM
 
-LLM mode is enabled by any `--llm-*` option. It requires an endpoint, a model, a prompt, and an API key; the fetched messages are sent as the user message.
+LLM mode is enabled by any `--llm-*` option and needs an endpoint, a model, a prompt, and an API key; the fetched messages are sent as the user message.
 
-Endpoints, models, and keys pair by position: one value is reused for every endpoint, otherwise the Nth value goes with the Nth endpoint. `--llm-all-models` tries every model on every endpoint; `--llm-priority` then chooses whether errors move to the next model or the next endpoint first.
+```bash
+# fall back across two providers, one key each
+telegram_get.py ... --llm-prompt "Summarise the news" \
+    --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini \
+    --llm-endpoint https://openrouter.ai/api/v1 --llm-model deepseek/deepseek-chat \
+    --llm-api-key "$OPENAI_KEY" --llm-api-key "$OPENROUTER_KEY"
 
-Wrap values in `[..]` to pair groups instead of single values. A group pairs with one group on the other side, and any unbracketed value is a group of one:
-
+# two models on the first endpoint, one on the second; think harder on the first
+telegram_get.py ... --llm-prompt "Summarise the news" \
+    --llm-endpoint https://api.openai.com/v1 --llm-endpoint https://openrouter.ai/api/v1 \
+    --llm-model '[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"],deepseek/deepseek-chat' \
+    --llm-api-key "$OPENAI_KEY" --llm-api-key "$OPENROUTER_KEY"
 ```
---llm-endpoint "[a,b],c"     --llm-model "m1,m2"        # m1 on a and b, m2 on c
---llm-endpoint "a,b"         --llm-model "[m1,m2],m3"   # m1 and m2 on a, m3 on b
---llm-endpoint "[a,b],c"     --llm-model "m1,[m2,m3]"   # m1 on a and b, m2 and m3 on c
-```
 
-Group counts must match. A bracketed group of several values is a unit that receives every group on the other side, so `--llm-model m` still covers every endpoint while `--llm-endpoint "[a,b]" --llm-model "m1,m2"` tries both models on both endpoints. Without brackets, one endpoint with several models is still an error; use `--llm-all-models` instead. Paired candidates are tried in the order they were written; `--llm-priority` only reorders `--llm-all-models`, which ignores grouping and builds the Cartesian product. API keys are unaffected: one key covers all endpoints, otherwise the Nth key still pairs with the Nth endpoint, so a multi-provider list needs one key per provider. Quoted values only guard commas inside a JSON object, so a comma in a quoted name inside a group (`["a,b"]`) still splits it — avoid commas in grouped names.
+`--llm-mode fallback` tries candidates one by one; `parallel` queries all at once and takes the first answer. HTTP `429` and timeouts are retried with exponential backoff up to `--llm-retries`; an empty answer counts as a timeout, and a `402` payment error is not retried.
 
-Model entries may be JSON objects with a `"model"` and an optional `"effort"`: `'[{"model": "gpt-5", "effort": "high"}, "gpt-5-mini"]'`. `effort` is sent as `reasoning_effort` (an OpenAI-compatible field that providers pass through or reject as bad input). `--llm-effort` sets the default for plain entries, and `"effort": ""` turns it off for one model. Quotes are JSON syntax: a double-quoted member is decoded as a JSON string, while single quotes are ordinary characters.
-
-`--llm-mode fallback` tries candidates one by one. `--llm-mode parallel` queries all of them at once and takes the first answer. HTTP `429` and transient timeouts are retried with exponential backoff (`--llm-retry-delay`, capped at 60 s) up to `--llm-retries` (default `6`). Only HTTP `429` is treated as a rate limit; a `402` payment error is not.
-
-An empty answer (HTTP `200` with blank or missing content) is not accepted: fallback moves on to the next model or endpoint, parallel ignores it and waits for another candidate, and the last candidate is retried like a timeout.
+Pairing and grouping rules, `--llm-all-models`, and the `effort` precedence are in [notes](notes.md#llm-candidates).
 
 #### Bot delivery
 
@@ -209,15 +205,6 @@ telegram_get.py --api-id 123 --api-hash abc --session-string "..." \
     --llm-endpoint https://api.openai.com/v1 --llm-model gpt-4o-mini \
     --llm-api-key "$OPENAI_KEY" \
     --bot-url http://127.0.0.1:8787/publish --bot-publish-token "$PUBLISH_TOKEN"
-```
-
-Two endpoints, a strong model with a high thinking level on the first and a cheap fallback on the second. Each provider gets its own key:
-
-```bash
-telegram_get.py ... --chat @channel --llm-prompt "Summarise the news" \
-    --llm-endpoint https://api.openai.com/v1 --llm-endpoint https://openrouter.ai/api/v1 \
-    --llm-model '{"model": "gpt-5", "effort": "high"},deepseek/deepseek-chat' \
-    --llm-api-key "$OPENAI_KEY" --llm-api-key "$OPENROUTER_KEY"
 ```
 
 ### Publish directly

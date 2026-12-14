@@ -10,7 +10,7 @@ Fetch messages from Telegram channels, optionally summarise them with an LLM, an
 
 ## Docs
 
-- **[usage](docs/usage.md)** — CLI reference, configuration and examples.
+- **[usage](docs/usage.md)**
     - [Quick start](docs/usage.md#quick-start)
     - [Configuration](docs/usage.md#configuration)
     - [telegram_get.py](docs/usage.md#telegram_getpy)
@@ -26,12 +26,13 @@ Fetch messages from Telegram channels, optionally summarise them with an LLM, an
         - [Fetch messages](docs/usage.md#fetch-messages)
         - [Summarise and broadcast](docs/usage.md#summarise-and-broadcast)
         - [Publish directly](docs/usage.md#publish-directly)
-- **[notes](docs/notes.md)** — runtime layout and operational notes.
+- **[notes](docs/notes.md)**
     - [Runtime layout](docs/notes.md#runtime-layout)
     - [Schedule](docs/notes.md#schedule)
     - [Publish token](docs/notes.md#publish-token)
     - [State](docs/notes.md#state)
     - [Language](docs/notes.md#language)
+    - [LLM candidates](docs/notes.md#llm-candidates)
 
 ## Install
 
