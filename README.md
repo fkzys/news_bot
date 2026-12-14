@@ -121,6 +121,7 @@ sudo install -m600 etc/telegram_get.conf /opt/news_bot/config/telegram_get.conf
 
 Fill in `/opt/news_bot/config/news_bot.conf` and `/opt/news_bot/config/telegram_get.conf`;\
 bot token, API credentials, channels; `TELEGRAM_GET_LLM_KEY` and `TELEGRAM_GET_LLM_MODEL` take one value for all LLM endpoints or a comma-separated value per endpoint.\
+Bracket groups pair endpoints with models (`TELEGRAM_GET_LLM_MODEL=[m1,m2],m3`), and a model can be `{"model": "m1", "effort": "high"}` to set its thinking level.\
 `TELEGRAM_GET_LLM_ALL_MODELS=1` restores the Cartesian product.
 
 For a multi-line LLM prompt, install it 0644:
