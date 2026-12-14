@@ -9,7 +9,7 @@ test:
 
 REGISTRY  ?= ghcr.io
 IMAGE     ?= $(REGISTRY)/fkzys/news_bot
-VERSION   ?= $(shell sed -n 's/^pkgver=//p' PKGBUILD)
+VERSION   ?= $(shell sed -n '1p' VERSION)
 PLATFORM  ?= linux/amd64
 TAG       := $(IMAGE):$(patsubst v%,%,$(VERSION))
 

@@ -26,6 +26,20 @@ def _value(path, key):
     return match.group(1) if match else None
 
 
+def test_version_file_is_the_package_version():
+    version = (REPO_ROOT / "VERSION").read_text().strip()
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
+    result = subprocess.run(
+        ["bash", "-c", 'startdir=$1; source "$startdir/PKGBUILD"; echo "$pkgver"',
+         "--", str(REPO_ROOT)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == version
+
+
 def _provision(tmp_path, bot_text, get_text, func="post_install"):
     bot = tmp_path / "news_bot.conf"
     get = tmp_path / "telegram_get.conf"
